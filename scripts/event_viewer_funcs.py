@@ -48,7 +48,7 @@ class EventLoader:
     """Load events on demand with caching and optional LEE truth overlays."""
 
     def __init__(self, trace_path, hest_h5=None, fs=1.25e6, max_cache=5,
-                 lee_h5=None, show_lee=True):
+                 lee_h5=None, show_lee=True, max_events=None):
         """
         trace_path: path (or glob pattern) to the trace H5 files.
         hest_h5: Optional HeRM/HeST truth H5 path or open h5py.File.
@@ -56,8 +56,11 @@ class EventLoader:
         lee_h5: native LEE truth path. None auto-discovers
             <trace_path>/salting/lee_truth.hdf5 for a directory trace_path.
         show_lee: display LEE onset markers and tables when truth is available.
+        max_events: only read the first this many events from trace_path
+            (None = read all). Also caps valid __getitem__ indices.
         """
         self.trace_path = os.fspath(trace_path)
+        self.max_events = max_events
         self.max_cache = max_cache
         self.fs = fs
         self.show_lee = bool(show_lee)
@@ -88,7 +91,7 @@ class EventLoader:
         reader.set_files(self.trace_path)
         self.n_events = 0
         self.n_channels = None
-        while True:
+        while self.max_events is None or self.n_events < self.max_events:
             traces, meta = reader.read_next_event(include_metadata=True, adctoamp=False)
             if meta['error_msg'] == 'No more files available':
                 break
@@ -222,6 +225,8 @@ class EventLoader:
     def __getitem__(self, idx):
         if idx in self._cache:
             return self._cache[idx]
+        if idx >= self.n_events:
+            raise IndexError(f'Event {idx} out of range')
         reader = H5Reader()
         reader.set_files(self.trace_path)
         for _ in range(idx + 1):

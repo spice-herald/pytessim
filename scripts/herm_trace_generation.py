@@ -3,6 +3,12 @@ herm_trace_generation.py — Convert HeRM simulate_spectrum.py H5 output into
 realistic multichannel TES waveform traces with optional noise and signals,
 in pytesdaq continuous-acquisition HDF5 format.
 
+The output files match the structure of real continuous data (e.g.
+/data/lbl/run48/raw/continuous_I4_D20261121_T121822/): every event carries an
+event_time attribute equal to its start epoch, consecutive in time across
+events, dumps, and series, so detprocess process.py runs over the simulated
+data no differently than real data.
+
 Required arguments
 ------------------
     --herm-file PATH    HeRM HDF5 file made with --save_raw.
@@ -728,27 +734,36 @@ def main():
                     sec_per_event=args.event_length_sec,
                     sec_per_series=args.series_length_sec,
                     dataset_start_epoch=start_epoch,
-                    series_string=series_string
+                    series_string=series_string,
+                    group_name=os.path.basename(save_path)
                 )
-                file_metadata['timestamp'] = start_epoch + time_counter
-                file_metadata['series_start'] = start_epoch + time_counter
+                file_metadata['timestamp'] = int(start_epoch + time_counter)
+                file_metadata['series_start'] = int(start_epoch + time_counter)
                 writer.set_metadata(
                     file_metadata=file_metadata, adc_config=adc_metadata,
                     detector_config=det_metadata
                 )
                 writer._open_file(prefix='cont')
+                # Match real data, which stores the absolute path to the
+                # series' data files (H5Writer writes only the prefix string).
+                writer._current_file.attrs['prefix'] = os.path.join(
+                    save_path, 'cont'
+                )
 
             # Check filesize limit
             current_filename = writer._current_file_name
             if os.path.getsize(current_filename) / 1e9 > args.filesize_lim_GB:
                 writer._close_file()
-                file_metadata['timestamp'] = start_epoch + time_counter
+                file_metadata['timestamp'] = int(start_epoch + time_counter)
                 file_metadata['dump_num'] += 1
                 writer.set_metadata(
                     file_metadata=file_metadata, adc_config=adc_metadata,
                     detector_config=det_metadata
                 )
                 writer._open_file(prefix='cont')
+                writer._current_file.attrs['prefix'] = os.path.join(
+                    save_path, 'cont'
+                )
 
             # Build trace
             traces = np.zeros((n_channels, n_samples))
@@ -781,7 +796,14 @@ def main():
 
             # Convert to ADC and write once, after all floating-point injection
             data = traces_to_adc(traces)
-            writer.write_event(data, start_epoch + time_counter)
+            # event_time is the epoch at the start of the trace; consecutive
+            # events (across dumps and series) increment by the event length,
+            # exactly like real continuous data. detprocess requires it.
+            writer.write_event(
+                data, dataset_metadata={
+                    'event_time': int(start_epoch + time_counter)
+                }
+            )
             if lee_truth_writer is not None:
                 total_lee_pulses += lee_truth_writer.append(
                     global_event_idx=event_idx,
