@@ -34,9 +34,9 @@ smearing:
   enabled: false
   mode: relative        # 'relative' or 'absolute'
   sigma_frac: 0.02      # used when mode: relative
-  sigma_eV: 0.05        # used when mode: absolute
+  sigma_eV: 0.200        # used when mode: absolute
   char_time_us: 10.0    # clustering window in microseconds
-  seed: 7               # reproducible smearing stream only
+  seed: 42               # reproducible smearing stream only
   channels:             # optional per-channel overrides; omit for uniform settings
   #  channel_00:
   #    sigma_frac: 0.03
