@@ -43,12 +43,20 @@ LEE_TRUTH_FIELDS = (
 LEE_MARKER_COLOR = 'C5'
 LEE_MARKER_STYLE = '--'
 
+# Same schema as LEE truth, with energy_eV replaced by the smearing fields.
+PULSE_TRUTH_FIELDS = tuple(
+    name for name in LEE_TRUTH_FIELDS if name != 'energy_eV'
+) + ('energy_smeared_eV', 'energy_raw_eV', 'n_quanta')
+PULSE_MARKER_COLOR = 'C6'
+PULSE_MARKER_STYLE = ':'
+
 
 class EventLoader:
     """Load events on demand with caching and optional LEE truth overlays."""
 
     def __init__(self, trace_path, hest_h5=None, fs=1.25e6, max_cache=5,
-                 lee_h5=None, show_lee=True, max_events=None):
+                 lee_h5=None, show_lee=True, max_events=None,
+                 pulse_h5=None, show_pulses=True):
         """
         trace_path: path (or glob pattern) to the trace H5 files.
         hest_h5: Optional HeRM/HeST truth H5 path or open h5py.File.
@@ -58,22 +66,33 @@ class EventLoader:
         show_lee: display LEE onset markers and tables when truth is available.
         max_events: only read the first this many events from trace_path
             (None = read all). Also caps valid __getitem__ indices.
+        pulse_h5: grouped+smeared HeRM pulse truth path. None auto-discovers
+            <trace_path>/salting/pulse_truth.hdf5 for a directory trace_path.
+        show_pulses: display grouped-pulse onset markers when truth is
+            available.
         """
         self.trace_path = os.fspath(trace_path)
         self.max_events = max_events
         self.max_cache = max_cache
         self.fs = fs
         self.show_lee = bool(show_lee)
+        self.show_pulses = bool(show_pulses)
         self._cache = {}
         self._event_series = []
 
-        if lee_h5 is None and isinstance(self.trace_path, (str, bytes)):
+        if ((lee_h5 is None or pulse_h5 is None)
+                and isinstance(self.trace_path, (str, bytes))):
             from pathlib import Path
             trace_dir = Path(self.trace_path)
             if trace_dir.is_dir():
-                candidate = trace_dir / 'salting' / 'lee_truth.hdf5'
-                if candidate.is_file():
-                    lee_h5 = candidate
+                if lee_h5 is None:
+                    candidate = trace_dir / 'salting' / 'lee_truth.hdf5'
+                    if candidate.is_file():
+                        lee_h5 = candidate
+                if pulse_h5 is None:
+                    candidate = trace_dir / 'salting' / 'pulse_truth.hdf5'
+                    if candidate.is_file():
+                        pulse_h5 = candidate
         self.lee_h5 = str(lee_h5) if lee_h5 is not None else None
         self.lee_data = None
         if lee_h5 is not None:
@@ -82,6 +101,15 @@ class EventLoader:
                                  else h5py.File(lee_h5, 'r'))
             except (OSError, TypeError) as exc:
                 raise ValueError(f'Cannot open LEE truth file: {lee_h5}') from exc
+
+        self.pulse_h5 = str(pulse_h5) if pulse_h5 is not None else None
+        self.pulse_data = None
+        if pulse_h5 is not None:
+            try:
+                self.pulse_data = (pulse_h5 if isinstance(pulse_h5, h5py.File)
+                                   else h5py.File(pulse_h5, 'r'))
+            except (OSError, TypeError) as exc:
+                raise ValueError(f'Cannot open pulse truth file: {pulse_h5}') from exc
 
         self.hest_data = None
         if hest_h5 is not None:
@@ -97,40 +125,60 @@ class EventLoader:
                 break
             if self.n_channels is None:
                 self.n_channels = traces.shape[0]
-            if self.lee_data is not None:
+            if self.lee_data is not None or self.pulse_data is not None:
                 self._event_series.append(int(meta['series_num']))
             self.n_events += 1
         reader.close()
         if self.lee_data is not None:
             self._validate_lee_truth()
+        if self.pulse_data is not None:
+            self._validate_pulse_truth()
 
-    def _validate_lee_truth(self):
-        """Validate native LEE schema, sample rate, and channel mapping."""
-        attrs = self.lee_data.attrs
+    def _validate_truth_table(self, data, group_name, fields, label):
+        """Validate shared truth-table schema, sample rate, and channel count."""
+        attrs = data.attrs
         if attrs.get('schema_version') != 1:
-            raise ValueError('LEE truth must have schema_version = 1')
-        if 'lee_truth' not in self.lee_data:
-            raise ValueError('LEE truth file is missing the /lee_truth group')
-        group = self.lee_data['lee_truth']
-        missing = set(LEE_TRUTH_FIELDS) - set(group)
+            raise ValueError(f'{label} truth must have schema_version = 1')
+        if group_name not in data:
+            raise ValueError(
+                f'{label} truth file is missing the /{group_name} group'
+            )
+        group = data[group_name]
+        missing = set(fields) - set(group)
         if missing:
-            raise ValueError('LEE truth is missing field(s): '
+            raise ValueError(f'{label} truth is missing field(s): '
                              + ', '.join(sorted(missing)))
         lengths = set()
-        for name in LEE_TRUTH_FIELDS:
+        for name in fields:
             if group[name].ndim != 1:
-                raise ValueError(f'LEE truth field {name} must be one-dimensional')
+                raise ValueError(
+                    f'{label} truth field {name} must be one-dimensional'
+                )
             lengths.add(len(group[name]))
         if len(lengths) != 1:
-            raise ValueError('LEE truth datasets must have equal lengths')
+            raise ValueError(f'{label} truth datasets must have equal lengths')
         if not np.isclose(attrs.get('fs_Hz', np.nan), self.fs, rtol=0, atol=0):
             raise ValueError(
-                f'LEE truth fs_Hz ({attrs.get("fs_Hz")}) does not match '
+                f'{label} truth fs_Hz ({attrs.get("fs_Hz")}) does not match '
                 f'viewer fs ({self.fs})'
             )
         names = attrs.get('channel_names', [])
         if len(names) != self.n_channels:
-            raise ValueError('LEE truth channel count does not match raw traces')
+            raise ValueError(
+                f'{label} truth channel count does not match raw traces'
+            )
+
+    def _validate_lee_truth(self):
+        """Validate native LEE schema, sample rate, and channel mapping."""
+        self._validate_truth_table(
+            self.lee_data, 'lee_truth', LEE_TRUTH_FIELDS, 'LEE'
+        )
+
+    def _validate_pulse_truth(self):
+        """Validate pulse-truth schema, sample rate, and channel mapping."""
+        self._validate_truth_table(
+            self.pulse_data, 'pulse_truth', PULSE_TRUTH_FIELDS, 'Pulse'
+        )
 
     def _empty_lee_truth(self):
         if self.lee_data is None:
@@ -141,24 +189,26 @@ class EventLoader:
             for name in LEE_TRUTH_FIELDS
         }
 
-    def get_lee_truth(self, event_idx, channel_idx=None):
-        """Return stored LEE pulses for one global event and optional channel."""
-        if self.lee_data is None:
-            return self._empty_lee_truth()
+    def _select_truth_rows(self, data, group_name, fields, label,
+                           event_idx, channel_idx):
+        """Select one event's (optionally one channel's) truth rows, sorted
+        by onset sample, validating event range and raw-series identity."""
         if not isinstance(event_idx, (int, np.integer)) or event_idx < 0:
             raise IndexError('event_idx must be a nonnegative integer')
         if event_idx >= self.n_events:
             raise IndexError(f'Event {event_idx} out of range')
-        group = self.lee_data['lee_truth']
+        group = data[group_name]
         event_mask = group['global_event_idx'][:] == event_idx
         selected_series = np.unique(group['series_num'][:][event_mask])
         if len(selected_series) > 1:
-            raise ValueError(f'LEE truth event {event_idx} spans multiple raw series')
+            raise ValueError(
+                f'{label} truth event {event_idx} spans multiple raw series'
+            )
         if len(selected_series) == 1:
             raw_series = self._event_series[event_idx]
             if int(selected_series[0]) != raw_series:
                 raise ValueError(
-                    f'LEE truth series {int(selected_series[0])} does not match '
+                    f'{label} truth series {int(selected_series[0])} does not match '
                     f'raw event {event_idx} series {raw_series}'
                 )
         if channel_idx is not None:
@@ -166,9 +216,68 @@ class EventLoader:
                     or not 0 <= channel_idx < self.n_channels):
                 raise ValueError(f'Invalid channel index: {channel_idx}')
             event_mask &= group['channel_idx'][:] == channel_idx
-        result = {name: group[name][:][event_mask] for name in LEE_TRUTH_FIELDS}
+        result = {name: group[name][:][event_mask] for name in fields}
         order = np.argsort(result['onset_sample'], kind='stable')
         return {name: values[order] for name, values in result.items()}
+
+    def get_lee_truth(self, event_idx, channel_idx=None):
+        """Return stored LEE pulses for one global event and optional channel."""
+        if self.lee_data is None:
+            return self._empty_lee_truth()
+        return self._select_truth_rows(
+            self.lee_data, 'lee_truth', LEE_TRUTH_FIELDS, 'LEE',
+            event_idx, channel_idx
+        )
+
+    def _empty_pulse_truth(self):
+        if self.pulse_data is None:
+            return {name: np.array([]) for name in PULSE_TRUTH_FIELDS}
+        group = self.pulse_data['pulse_truth']
+        return {
+            name: np.array([], dtype=group[name].dtype)
+            for name in PULSE_TRUTH_FIELDS
+        }
+
+    def get_pulse_truth(self, event_idx, channel_idx=None):
+        """
+        Return the grouped+smeared HeRM pulses actually injected for one
+        global event and optional channel. Fields mirror pulse_truth.hdf5:
+        onset_sample, energy_smeared_eV (what the trace contains),
+        energy_raw_eV (pre-smear cluster sum), and n_quanta.
+        """
+        if self.pulse_data is None:
+            return self._empty_pulse_truth()
+        return self._select_truth_rows(
+            self.pulse_data, 'pulse_truth', PULSE_TRUTH_FIELDS, 'Pulse',
+            event_idx, channel_idx
+        )
+
+    def _add_pulse_markers(self, ax, event_idx, channel_idx, max_markers=2000):
+        """
+        Draw exact grouped-pulse onset times (first-quanta sample +
+        trigger_offset), independently of downsampling. Legend quotes the
+        true cluster count and total smeared energy.
+        """
+        if self.pulse_data is None or not self.show_pulses:
+            return None
+        truth = self.get_pulse_truth(event_idx, channel_idx)
+        n_pulses = len(truth['onset_sample'])
+        if n_pulses == 0:
+            return truth
+        times_ms = truth['onset_sample'] / self.fs * 1e3
+        if n_pulses > max_markers:
+            draw_idx = np.unique(
+                np.linspace(0, n_pulses - 1, max_markers).astype(int))
+            times_ms = times_ms[draw_idx]
+            print(f'Pulse channel {channel_idx}: drawing {max_markers} of '
+                  f'{n_pulses} markers, spread uniformly over the event '
+                  f'window; legend counts include all pulses')
+        ax.vlines(times_ms, 0, 1, transform=ax.get_xaxis_transform(),
+                  color=PULSE_MARKER_COLOR, linestyle=PULSE_MARKER_STYLE,
+                  alpha=0.8, lw=1.2,
+                  label=(f'Pulses ({n_pulses} clusters, '
+                         f'{np.sum(truth["energy_smeared_eV"]):.3g} eV)'))
+        return truth
 
     def _add_lee_markers(self, ax, event_idx, channel_idx, max_markers=2000):
         """Draw exact LEE onset times, independently of downsampling/HeRM offsets.
@@ -334,6 +443,7 @@ class EventLoader:
         idx, vals = self.downsample(trace, factor=ds_factor)
         ax.plot(idx / self.fs * 1e3, vals * 1e6, linewidth=2, color='C0')
         self._add_lee_markers(ax, event_idx, sensor_idx)
+        self._add_pulse_markers(ax, event_idx, sensor_idx)
 
         # HeST/HeRM truth overlay (LEE uses its stored onset, without this offset)
         colors = {'singlet': 'C1', 'triplet': 'C2', 'ir': 'C3', 'qp': 'C4'}
@@ -435,6 +545,7 @@ class EventLoader:
             idx, vals = self.downsample(traces[ch], factor=ds_factor)
             ax.plot(idx / self.fs * 1e3, vals * 1e6, linewidth=2, color='C0')
             self._add_lee_markers(ax, event_idx, ch)
+            self._add_pulse_markers(ax, event_idx, ch)
 
             panel_title = f'ch {ch:02d}'
             for ch_key, (times_us, energies) in truth_hits[ch].items():
@@ -462,6 +573,16 @@ class EventLoader:
                     [], [], color=LEE_MARKER_COLOR, linestyle=LEE_MARKER_STYLE,
                     lw=1.5, label=f'LEE ({n_lee} pulses, '
                                   f'{np.sum(lee_truth["energy_eV"]):.3g} eV)'
+                ))
+        if self.pulse_data is not None and self.show_pulses:
+            pulse_truth = self.get_pulse_truth(event_idx)
+            n_pulses = len(pulse_truth['onset_sample'])
+            if n_pulses:
+                handles.append(plt.Line2D(
+                    [], [], color=PULSE_MARKER_COLOR,
+                    linestyle=PULSE_MARKER_STYLE, lw=1.5,
+                    label=f'Pulses ({n_pulses} clusters, '
+                          f'{np.sum(pulse_truth["energy_smeared_eV"]):.3g} eV)'
                 ))
         for ch_key in colors:
             n_hits = sum(len(v[ch_key][0]) for v in truth_hits.values()
