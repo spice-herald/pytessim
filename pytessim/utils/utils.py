@@ -1,10 +1,11 @@
 import datetime as dt
 import numpy as np
 
-def gen_metadata(channels, comment = '', facility = 9, fridge_run = -1, 
+def gen_metadata(channels, comment = '', facility = 9, fridge_run = -1,
                  fs = 1.25e6, sec_per_event = 10, sec_per_series = 600,
-                 dataset_start_epoch = 0, series_string = 'D00000000_T000000'):
-    
+                 dataset_start_epoch = 0, series_string = 'D00000000_T000000',
+                 group_name = None):
+
     if isinstance(channels, int):
         n_channels = channels
         channels_list = []
@@ -14,40 +15,52 @@ def gen_metadata(channels, comment = '', facility = 9, fridge_run = -1,
         n_channels = len(channels)
         channels_list = channels
 
+    # Matches the key set and types of real pytesdaq continuous data, e.g.
+    # /data/lbl/run48/raw/continuous_I4_D20261121_T121822/. Values are fake
+    # provenance so the data remain clearly identifiable as simulated.
+    if group_name is None:
+        group_name = 'continuous_I'+str(facility)+'_'+series_string
+
     file_metadata = {}
     file_metadata['comment'] = comment
-    file_metadata['daq_verison'] = '0.0.0' 
+    file_metadata['daq_version'] = '1.0.0'
+    file_metadata['data_prefix'] = 'cont'
     file_metadata['data_purpose'] = 'Fake Data'
-    file_metadata['data_type'] = 1 
     file_metadata['dump_num'] = 1 #To start with; we can iterate this manually later
     file_metadata['facility'] = facility
-    file_metadata['format_version'] = '0.0.0'
+    file_metadata['format_version'] = '1.0.0'
     file_metadata['fridge_run'] = -1
     file_metadata['fridge_run_start'] = 0 #Dumb number to make it clear the data are fake
     file_metadata['group_comment'] = comment
-    file_metadata['group_name'] = 'continuous_I'+str(facility)+'_'
-    file_metadata['group_start'] = dataset_start_epoch # 
+    file_metadata['group_name'] = group_name
+    file_metadata['group_start'] = int(dataset_start_epoch)
     file_metadata['prefix'] = 'cont'
-    file_metadata['run_purpose'] = 'test'
-    file_metadata['run_type'] = 1
+    file_metadata['restricted'] = 0
+    file_metadata['run_purpose'] = 'Fake Data'
+    file_metadata['run_type'] = 'Fake Data'
     file_metadata['series_num'] = str(facility) + series_string[1:9] + series_string[-6:]
-    file_metadata['series_start'] = dataset_start_epoch #To start with; we can iterate this manually later
-    file_metadata['timestamp'] = dataset_start_epoch #To start with; we can iterate this manually later
+    file_metadata['series_start'] = int(dataset_start_epoch) #To start with; we can iterate this manually later
+    file_metadata['timestamp'] = int(dataset_start_epoch) #To start with; we can iterate this manually later
 
 
 
     adc_metadata = {}
     adc_channel_indices = np.arange(n_channels, dtype = int)
-    adc_conversion_factor = np.tile(np.array([0,10*np.exp(-16*np.log(2)),0,0]) , (n_channels,1))
-    voltage_range = np.tile(np.array([-5.0,5.0]), (n_channels,1))
+    adc_conversion_factor = np.tile(np.array([0,10*np.exp(-16*np.log(2)),0,0]) , (n_channels,1)).astype(np.float32)
+    voltage_range = np.tile(np.array([-5.0,5.0]), (n_channels,1)).astype(np.float32)
     for i in range(n_channels):
         adc_metadata['connection'+str(adc_channel_indices[i])] = ['detector:'+channels_list[i],
                                                                   'controller:starcryo1_'+str(adc_channel_indices[i]+1),
                                                                   'tes:'+str(adc_channel_indices[i]+1)]
-        
+
+    # Real data stores a scalar when there is a single ADC channel; the
+    # pytesdaq reader accepts either, but scalars keep the files identical.
+    if n_channels == 1:
+        adc_channel_indices = int(adc_channel_indices[0])
+
     adc_metadata['adc_channel_indices'] = adc_channel_indices
     adc_metadata['adc_conversion_factor'] = adc_conversion_factor
-    adc_metadata['adc_mode'] = 'cont'
+    adc_metadata['data_mode'] = 'cont'
     adc_metadata['nb_channels'] = n_channels
     adc_metadata['nb_samples'] = int(fs * sec_per_event)
     adc_metadata['nb_events'] = int(sec_per_series/sec_per_event)
@@ -68,6 +81,20 @@ def gen_metadata(channels, comment = '', facility = 9, fridge_run = -1,
     det_metadata['feedback_resistance'] = np.full(n_channels, 1e5)
     det_metadata['output_gain'] = np.full(n_channels, 1.0)
     det_metadata['squid_turn_ratio'] = np.full(n_channels, 10.0)
+
+    # Remaining fields present in real data; unknown detector settings are
+    # stored with the same type real data uses ('nan' strings for string
+    # fields, NaN floats for numeric fields).
+    for key in ['feedback_mode', 'feedback_polarity', 'lock_point_voltage',
+                'open_loop_full_norm', 'open_loop_preamp_norm', 'output_offset',
+                'preamp_gain', 'signal_gen_current', 'signal_gen_onoff',
+                'signal_gen_shape', 'signal_gen_source', 'signal_source',
+                'squid_bias']:
+        det_metadata[key] = 'nan'
+    for key in ['signal_gen_frequency', 'signal_gen_offset',
+                'signal_gen_phase', 'signal_gen_resistance',
+                'signal_gen_voltage', 'shunt_resistance', 'tes_bias']:
+        det_metadata[key] = np.nan
 
     det_metadata = {'detconfig1':det_metadata}
 

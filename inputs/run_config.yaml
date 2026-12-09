@@ -1,0 +1,46 @@
+# Combined run configuration for scripts/herm_trace_generation.py.
+# Pass with: --processing-setup inputs/run_config.yaml
+# All values are examples, not built-in physics defaults.
+
+lee:
+  enabled: true
+  rate_hz: 1.0          # events/second/channel
+  energy_min_ev: 1.0    # lower energy bound in eV
+  energy_max_ev: 100.0  # upper energy bound in eV; must be greater than the minimum
+  power_law_index: 4.0  # dN/dE proportional to E^(-power_law_index)
+  seed: 42              # reproducible LEE stream only; does not seed noise
+
+smearing:
+  # Group HeRM quanta into pulses and smear each pulse energy once.
+  # Quanta are sorted per sensor (across singlet/triplet/ir/qp, which share
+  # a trace row) and a cluster continues while the gap between consecutive
+  # quanta is <= char_time_us; each cluster is injected as ONE pulse at its
+  # first-quanta onset. Choose char_time_us on the order of the template
+  # rise time (e.g. 10 us). Disabled by default; native LEE pulses above
+  # are already post-smearing and are NOT smeared or grouped.
+  #
+  # Resolution vs. noise: the traces already contain noise from the
+  # filter-file PSD, which alone produces a reconstructable energy
+  # resolution. Choose sigma to represent resolution contributions NOT
+  # already in that noise (e.g. position dependence of athermal phonon
+  # collection), or keep the PSD noise low and put the full resolution
+  # budget in sigma.
+  #
+  # mode 'relative' (default): E_smeared = E_sum * (1 + N(0, sigma_frac))
+  #   - models multiplicative resolution, e.g. position dependence of
+  #     athermal phonon collection in the silicon substrate
+  # mode 'absolute': E_smeared = E_sum + N(0, sigma_eV), clamped >= 0
+  #   - models a fixed eV baseline resolution
+  enabled: false
+  mode: relative        # 'relative' or 'absolute'
+  sigma_frac: 0.02      # used when mode: relative
+  sigma_eV: 0.200        # used when mode: absolute
+  char_time_us: 10.0    # clustering window in microseconds
+  seed: 42               # reproducible smearing stream only
+  channels:             # optional per-channel overrides; omit for uniform settings
+  #  channel_00:
+  #    sigma_frac: 0.03
+  #    char_time_us: 12.0
+  #  channel_02:
+  #    mode: absolute
+  #    sigma_eV: 0.08

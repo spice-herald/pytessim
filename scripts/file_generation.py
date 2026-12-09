@@ -262,7 +262,10 @@ if __name__ == '__main__':
             data = np.clip(data, -32768, 32767).astype(np.int16)
 
             #Add the above data to the file
-            writer.write_event(data,start_epoch + time_counter)
+            #event_time is the epoch at the start of the trace, as in real
+            #continuous data; detprocess requires it on every event.
+            writer.write_event(data,
+                               dataset_metadata={'event_time': int(start_epoch + time_counter)})
 
             #update event counter
             n_event_counter += 1
