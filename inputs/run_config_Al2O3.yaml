@@ -1,0 +1,92 @@
+# Run configuration for scripts/continuous_trace_generation.py with the
+# two-channel sapphire (Al2O3) filter file (inputs/al2o3_filter.hdf5).
+# Pass with: --processing-setup inputs/run_config_Al2O3.yaml
+# All values are examples, not built-in physics defaults.
+# The identical schema applies to 1-channel Si devices (see
+# inputs/run_config_Si.yaml): omit lee_populations.shared, use
+# collection_efficiency: [1.0], and list singles for channel_00 only.
+
+# ---- signal: spectrum-sampled physics events, ALWAYS present in every
+# ---- channel of the device
+signal:
+  enabled: true                      # bool; master switch for the signal
+  spectrum:                          # ONE of six types (same menu as LEE)
+    type: wimp                       # 'power_law'|'mono'|'flat'|'exponential'|'custom'|'wimp'
+    # -- power_law: dN/dE ~ E^(-power_law_index) between the bounds
+    energy_min_ev: 1.0               # lower energy bound [eV] (power_law|flat|wimp)
+    energy_max_ev: 200.0             # upper energy bound [eV] (power_law|flat|wimp)
+    power_law_index: 2.0             # spectral index alpha (power_law only)
+    # -- mono: single-energy line
+    energy_ev: 50.0                  # line energy [eV] (mono only)
+    # -- exponential: dN/dE ~ exp(-E/scale_ev), truncated to [min,max]
+    scale_ev: 20.0                   # exponential folding scale [eV]
+    # -- custom: HeRM-style two-column text file (energy [eV],
+    #    rate [events/kg/day/eV]), sampled through its CDF
+    file: inputs/my_spectrum.txt     # path (custom only)
+    # -- wimp: standard halo model on the chosen target
+    target: Al2O3                    # 'Si' | 'Al2O3' | single isotope e.g. 'Si-28'
+    mass_gev: 0.5                    # WIMP mass [GeV] (wimp only)
+    sigma_cm2: 1.0e-38               # nucleon cross section [cm^2] (wimp only)
+  rate_hz: null                      # total signal rate [events/s]. Required for
+                                     # mono|flat|power_law|exponential. If null
+                                     # for wimp|custom:
+                                     #   rate_hz = total_rate[events/kg/day] *
+                                     #             exposure_kg_day / run_seconds
+                                     # (the derived expected count is printed)
+  exposure_kg_day: 0.01              # physics exposure [kg*day], used only when
+                                     # rate_hz is null (wimp|custom)
+  collection_efficiency: [0.5, 0.5]  # fraction of the true event energy
+                                     # collected by each channel; must sum to 1;
+                                     # 1-ch device: [1.0]
+  seed: 123                          # RNG seed for signal times + energies +
+                                     # positions (independent stream)
+
+# ---- lee_populations: LEE split into independent populations, each with
+# ---- its own rate, spectrum, and seed; rate_hz: 0.0 disables cleanly
+lee_populations:
+  shared:                            # events COINCIDENT in both channels:
+                                     # identical onset sample in each channel,
+                                     # independent energy draw per channel from
+                                     # that channel's spectrum
+    rate_hz: 0.05                    # [events/s]; 0.0 disables. If omitted, the
+                                     # filter-file attribute shared_lee_rate_hz
+                                     # (written by create_filter_file_Al2O3.py)
+                                     # is used
+    spectrum:                        # single block => same spectrum for both
+      type: power_law                # channels; or per-channel blocks:
+      energy_min_ev: 1.0             #   spectrum:
+      energy_max_ev: 100.0           #     channels:
+      power_law_index: 4.0           #       channel_00: {type: ..., ...}
+                                     #       channel_01: {type: ..., ...}
+    seed: 42                         # RNG seed (times + all channel draws)
+  singles:                           # single-channel LEE, one block per channel
+    channel_00:                      # fires in channel_00 only
+      rate_hz: 0.5                   # [events/s]; 0.0 disables cleanly
+      spectrum: {type: flat, energy_min_ev: 2.0, energy_max_ev: 20.0}
+      seed: 43
+    channel_01:
+      rate_hz: 0.0                   # 0 Hz => this population is OFF
+      spectrum: {type: power_law, energy_min_ev: 1.0, energy_max_ev: 50.0,
+                 power_law_index: 3.0}
+      seed: 44
+
+# ---- smearing: IDENTICAL schema to the HeRM pipeline (shared section);
+# ---- one energy-resolution draw per injected pulse for ALL populations;
+# ---- no quanta clustering in this generator
+smearing:
+  enabled: true
+  mode: relative                     # 'relative': E*(1+N(0,sigma_frac))
+                                     # 'absolute': E + N(0,sigma_eV), clamped >= 0
+  sigma_frac: 0.02                   # used when mode: relative
+  sigma_eV: 0.2                      # used when mode: absolute
+  char_time_us: 10.0                 # required for schema compatibility; UNUSED here
+  seed: 45                           # reproducible smearing stream only
+  channels: {}                       # optional per-channel overrides, as in run_config_Si.yaml
+
+# ---- device: optional; affects TRUTH POSITIONS ONLY (the response has no
+# ---- position dependence by design)
+device:
+  geometry: cuboid                   # 'cuboid'
+  size_x_mm: 10.0                    # Al2O3 example: 10 x 10 x 1 mm crystal
+  size_y_mm: 10.0
+  size_z_mm: 1.0

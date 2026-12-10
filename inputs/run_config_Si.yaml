@@ -1,0 +1,93 @@
+# Combined run configuration for scripts/herm_trace_generation.py.
+# Pass with: --processing-setup inputs/run_config_Si.yaml
+# All values are examples, not built-in physics defaults.
+
+lee:
+  enabled: true
+  rate_hz: 1.0          # events/second/channel
+  energy_min_ev: 1.0    # lower energy bound in eV
+  energy_max_ev: 100.0  # upper energy bound in eV; must be greater than the minimum
+  power_law_index: 4.0  # dN/dE proportional to E^(-power_law_index)
+  seed: 42              # reproducible LEE stream only; does not seed noise
+
+smearing:
+  # Group HeRM quanta into pulses and smear each pulse energy once.
+  # Quanta are sorted per sensor (across singlet/triplet/ir/qp, which share
+  # a trace row) and a cluster continues while the gap between consecutive
+  # quanta is <= char_time_us; each cluster is injected as ONE pulse at its
+  # first-quanta onset. Choose char_time_us on the order of the template
+  # rise time (e.g. 10 us). Disabled by default; native LEE pulses above
+  # are already post-smearing and are NOT smeared or grouped.
+  #
+  # Resolution vs. noise: the traces already contain noise from the
+  # filter-file PSD, which alone produces a reconstructable energy
+  # resolution. Choose sigma to represent resolution contributions NOT
+  # already in that noise (e.g. position dependence of athermal phonon
+  # collection), or keep the PSD noise low and put the full resolution
+  # budget in sigma.
+  #
+  # mode 'relative' (default): E_smeared = E_sum * (1 + N(0, sigma_frac))
+  #   - models multiplicative resolution, e.g. position dependence of
+  #     athermal phonon collection in the silicon substrate
+  # mode 'absolute': E_smeared = E_sum + N(0, sigma_eV), clamped >= 0
+  #   - models a fixed eV baseline resolution
+  enabled: false
+  mode: relative        # 'relative' or 'absolute'
+  sigma_frac: 0.02      # used when mode: relative
+  sigma_eV: 0.200        # used when mode: absolute
+  char_time_us: 10.0    # clustering window in microseconds
+  seed: 42               # reproducible smearing stream only
+  channels:             # optional per-channel overrides; omit for uniform settings
+  #  channel_00:
+  #    sigma_frac: 0.03
+  #    char_time_us: 12.0
+  #  channel_02:
+  #    mode: absolute
+  #    sigma_eV: 0.08
+
+# ---------------------------------------------------------------------------
+# Sections below are consumed by scripts/continuous_trace_generation.py
+# (spectrum-sampled generation for 1-2 channel phonon-recoil devices). They
+# are ignored by herm_trace_generation.py, which owns the flat lee: section
+# above; conversely, continuous_trace_generation.py ignores flat lee:.
+# The smearing: section above is SHARED by both scripts (identical schema).
+# Every value can be overridden on the CLI (--signal-*, --lee-single-00-*,
+# --smear-* ...); an explicitly passed CLI value wins over YAML.
+# See inputs/run_config_Al2O3.yaml for the fully annotated 2-channel schema.
+# ---------------------------------------------------------------------------
+
+# Spectrum-sampled physics events, present in every channel of the device.
+signal:
+  enabled: true
+  spectrum:             # one of: power_law | mono | flat | exponential |
+    type: wimp          # custom | wimp  (same menu as LEE populations)
+    target: Si          # 'Si' | 'Al2O3' | single isotope e.g. 'Si-28' (wimp)
+    mass_gev: 0.5       # WIMP mass [GeV] (wimp only)
+    sigma_cm2: 1.0e-38  # nucleon cross section [cm^2] (wimp only)
+    energy_min_ev: 1.0
+    energy_max_ev: 200.0
+  rate_hz: null         # null + wimp/custom => derived from exposure:
+                        # rate_hz = total_rate[events/kg/day] *
+                        #           exposure_kg_day / run_seconds
+  exposure_kg_day: 0.01
+  collection_efficiency: [1.0]   # fraction of E into each channel (sums to 1)
+  seed: 123
+
+# LEE populations. A 1-channel device has no shared LEE (coincidence needs
+# 2 channels); per-channel singles each have their own rate/spectrum/seed.
+# rate_hz: 0.0 cleanly disables a population.
+lee_populations:
+  singles:
+    channel_00:
+      rate_hz: 0.5
+      spectrum: {type: power_law, energy_min_ev: 1.0, energy_max_ev: 100.0,
+                 power_law_index: 4.0}
+      seed: 43
+
+# Optional: cuboid device geometry; affects TRUTH POSITIONS ONLY (the
+# response has no position dependence by design).
+device:
+  geometry: cuboid
+  size_x_mm: 10.0
+  size_y_mm: 10.0
+  size_z_mm: 1.0

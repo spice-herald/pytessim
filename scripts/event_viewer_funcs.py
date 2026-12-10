@@ -50,13 +50,28 @@ PULSE_TRUTH_FIELDS = tuple(
 PULSE_MARKER_COLOR = 'C6'
 PULSE_MARKER_STYLE = ':'
 
+# Continuous-generation truth (event_truth.hdf5, written by
+# continuous_trace_generation.py): one row per (population, channel)
+# pulse. One marker style per population.
+EVENT_TRUTH_FIELDS = (
+    'global_event_idx', 'series_num', 'event_in_series', 'channel_idx',
+    'onset_sample', 'energy_raw_eV', 'energy_smeared_eV',
+    'event_start_epoch_s', 'population',
+)
+EVENT_POPULATION_STYLES = {
+    'signal': ('C1', '-'),
+    'lee_shared': ('C3', '--'),
+    'lee_single': ('C5', ':'),
+}
+
 
 class EventLoader:
     """Load events on demand with caching and optional LEE truth overlays."""
 
     def __init__(self, trace_path, hest_h5=None, fs=1.25e6, max_cache=5,
                  lee_h5=None, show_lee=True, max_events=None,
-                 pulse_h5=None, show_pulses=True):
+                 pulse_h5=None, show_pulses=True,
+                 event_h5=None, show_events=True):
         """
         trace_path: path (or glob pattern) to the trace H5 files.
         hest_h5: Optional HeRM/HeST truth H5 path or open h5py.File.
@@ -70,6 +85,13 @@ class EventLoader:
             <trace_path>/salting/pulse_truth.hdf5 for a directory trace_path.
         show_pulses: display grouped-pulse onset markers when truth is
             available.
+        event_h5: continuous-generation event truth path
+            (continuous_trace_generation.py output). None auto-discovers
+            <trace_path>/salting/event_truth.hdf5 for a directory
+            trace_path.
+        show_events: display per-population onset markers (signal,
+            lee_shared, lee_single) and the event-truth table when the
+            sidecar is available.
         """
         self.trace_path = os.fspath(trace_path)
         self.max_events = max_events
@@ -77,10 +99,11 @@ class EventLoader:
         self.fs = fs
         self.show_lee = bool(show_lee)
         self.show_pulses = bool(show_pulses)
+        self.show_events = bool(show_events)
         self._cache = {}
         self._event_series = []
 
-        if ((lee_h5 is None or pulse_h5 is None)
+        if ((lee_h5 is None or pulse_h5 is None or event_h5 is None)
                 and isinstance(self.trace_path, (str, bytes))):
             from pathlib import Path
             trace_dir = Path(self.trace_path)
@@ -93,6 +116,10 @@ class EventLoader:
                     candidate = trace_dir / 'salting' / 'pulse_truth.hdf5'
                     if candidate.is_file():
                         pulse_h5 = candidate
+                if event_h5 is None:
+                    candidate = trace_dir / 'salting' / 'event_truth.hdf5'
+                    if candidate.is_file():
+                        event_h5 = candidate
         self.lee_h5 = str(lee_h5) if lee_h5 is not None else None
         self.lee_data = None
         if lee_h5 is not None:
@@ -111,6 +138,15 @@ class EventLoader:
             except (OSError, TypeError) as exc:
                 raise ValueError(f'Cannot open pulse truth file: {pulse_h5}') from exc
 
+        self.event_h5 = str(event_h5) if event_h5 is not None else None
+        self.event_data = None
+        if event_h5 is not None:
+            try:
+                self.event_data = (event_h5 if isinstance(event_h5, h5py.File)
+                                   else h5py.File(event_h5, 'r'))
+            except (OSError, TypeError) as exc:
+                raise ValueError(f'Cannot open event truth file: {event_h5}') from exc
+
         self.hest_data = None
         if hest_h5 is not None:
             self.hest_data = hest_h5 if isinstance(hest_h5, h5py.File) else h5py.File(hest_h5, 'r')
@@ -125,7 +161,8 @@ class EventLoader:
                 break
             if self.n_channels is None:
                 self.n_channels = traces.shape[0]
-            if self.lee_data is not None or self.pulse_data is not None:
+            if (self.lee_data is not None or self.pulse_data is not None
+                    or self.event_data is not None):
                 self._event_series.append(int(meta['series_num']))
             self.n_events += 1
         reader.close()
@@ -133,6 +170,8 @@ class EventLoader:
             self._validate_lee_truth()
         if self.pulse_data is not None:
             self._validate_pulse_truth()
+        if self.event_data is not None:
+            self._validate_event_truth()
 
     def _validate_truth_table(self, data, group_name, fields, label):
         """Validate shared truth-table schema, sample rate, and channel count."""
@@ -178,6 +217,12 @@ class EventLoader:
         """Validate pulse-truth schema, sample rate, and channel mapping."""
         self._validate_truth_table(
             self.pulse_data, 'pulse_truth', PULSE_TRUTH_FIELDS, 'Pulse'
+        )
+
+    def _validate_event_truth(self):
+        """Validate event-truth schema, sample rate, and channel mapping."""
+        self._validate_truth_table(
+            self.event_data, 'event_truth', EVENT_TRUTH_FIELDS, 'Event'
         )
 
     def _empty_lee_truth(self):
@@ -251,6 +296,92 @@ class EventLoader:
             self.pulse_data, 'pulse_truth', PULSE_TRUTH_FIELDS, 'Pulse',
             event_idx, channel_idx
         )
+
+    @staticmethod
+    def _decode_population(values):
+        """Decode the event-truth population column (h5py vlen str)."""
+        return np.array([
+            value.decode() if isinstance(value, bytes) else str(value)
+            for value in values
+        ])
+
+    def get_event_truth(self, event_idx, channel_idx=None):
+        """
+        Return the injected pulses recorded in event_truth.hdf5 (the
+        continuous-generation sidecar) for one global event and optional
+        channel. Alongside the shared fields, rows carry 'population'
+        ('signal' | 'lee_shared' | 'lee_single'), 'energy_raw_eV' and
+        'energy_smeared_eV' (what the trace contains), and 'position_mm'
+        components for signal rows.
+        """
+        if self.event_data is None:
+            return {name: np.array([]) for name in EVENT_TRUTH_FIELDS}
+        truth = self._select_truth_rows(
+            self.event_data, 'event_truth', EVENT_TRUTH_FIELDS, 'Event',
+            event_idx, channel_idx
+        )
+        truth['population'] = self._decode_population(truth['population'])
+        return truth
+
+    def _add_event_markers(self, ax, event_idx, channel_idx,
+                           max_markers=2000):
+        """
+        Draw exact injected onsets from event_truth.hdf5, one marker set
+        per population present ('signal', 'lee_shared', 'lee_single'),
+        independently of downsampling. Legend labels quote the
+        per-population pulse count and total smeared energy.
+        """
+        if self.event_data is None or not self.show_events:
+            return None
+        truth = self.get_event_truth(event_idx, channel_idx)
+        n_pulses = len(truth['onset_sample'])
+        if n_pulses == 0:
+            return truth
+        populations = self._decode_population(truth['population'])
+        times_ms = truth['onset_sample'] / self.fs * 1e3
+        for population, (color, linestyle) in EVENT_POPULATION_STYLES.items():
+            mask = populations == population
+            n_pop = int(mask.sum())
+            if n_pop == 0:
+                continue
+            pop_times = times_ms[mask]
+            if n_pop > max_markers:
+                draw_idx = np.unique(
+                    np.linspace(0, n_pop - 1, max_markers).astype(int))
+                pop_times = pop_times[draw_idx]
+                print(f'{population} channel {channel_idx}: drawing '
+                      f'{max_markers} of {n_pop} markers, spread uniformly '
+                      f'over the event window; legend counts include all '
+                      f'pulses')
+            ax.vlines(pop_times, 0, 1, transform=ax.get_xaxis_transform(),
+                      color=color, linestyle=linestyle, alpha=0.8, lw=1.2,
+                      label=(f'{population} ({n_pop} pulses, '
+                             f'{np.sum(truth["energy_smeared_eV"][mask]):.3g}'
+                             ' eV)'))
+        return truth
+
+    def _print_event_truth(self, event_idx, channel_idx, max_rows=50):
+        """Print exact injected onsets and energies for a selected channel."""
+        if self.event_data is None or not self.show_events:
+            return
+        truth = self.get_event_truth(event_idx, channel_idx)
+        n_pulses = len(truth['onset_sample'])
+        print(f'Event-truth event {event_idx}, channel {channel_idx}: '
+              f'{n_pulses} pulses')
+        if n_pulses == 0:
+            return
+        populations = self._decode_population(truth['population'])
+        if n_pulses > max_rows:
+            print(f'  Showing first {max_rows} of {n_pulses} pulses')
+        print(f'  {"Population":<11} {"Onset":>9} {"Time (ms)":>12} '
+              f'{"E_raw (eV)":>12} {"E_smeared (eV)":>15}')
+        print('  ' + '-' * 63)
+        for i in range(min(n_pulses, max_rows)):
+            onset = truth['onset_sample'][i]
+            print(f'  {populations[i]:<11} {onset:>9d} '
+                  f'{onset / self.fs * 1e3:>12.4f} '
+                  f'{truth["energy_raw_eV"][i]:>12.4f} '
+                  f'{truth["energy_smeared_eV"][i]:>15.4f}')
 
     def _add_pulse_markers(self, ax, event_idx, channel_idx, max_markers=2000):
         """
@@ -437,6 +568,7 @@ class EventLoader:
         traces, _ = self[event_idx]
         trace = traces[sensor_idx]
         self._print_lee_truth(event_idx, sensor_idx)
+        self._print_event_truth(event_idx, sensor_idx)
 
         fig, ax = plt.subplots(figsize=(14, 5))
 
@@ -444,6 +576,7 @@ class EventLoader:
         ax.plot(idx / self.fs * 1e3, vals * 1e6, linewidth=2, color='C0')
         self._add_lee_markers(ax, event_idx, sensor_idx)
         self._add_pulse_markers(ax, event_idx, sensor_idx)
+        self._add_event_markers(ax, event_idx, sensor_idx)
 
         # HeST/HeRM truth overlay (LEE uses its stored onset, without this offset)
         colors = {'singlet': 'C1', 'triplet': 'C2', 'ir': 'C3', 'qp': 'C4'}
@@ -546,6 +679,7 @@ class EventLoader:
             ax.plot(idx / self.fs * 1e3, vals * 1e6, linewidth=2, color='C0')
             self._add_lee_markers(ax, event_idx, ch)
             self._add_pulse_markers(ax, event_idx, ch)
+            self._add_event_markers(ax, event_idx, ch)
 
             panel_title = f'ch {ch:02d}'
             for ch_key, (times_us, energies) in truth_hits[ch].items():
@@ -584,6 +718,22 @@ class EventLoader:
                     label=f'Pulses ({n_pulses} clusters, '
                           f'{np.sum(pulse_truth["energy_smeared_eV"]):.3g} eV)'
                 ))
+        if self.event_data is not None and self.show_events:
+            event_truth = self.get_event_truth(event_idx)
+            if len(event_truth['onset_sample']):
+                populations = self._decode_population(
+                    event_truth['population'])
+                for population, (color, linestyle) in (
+                        EVENT_POPULATION_STYLES.items()):
+                    mask = populations == population
+                    if not mask.any():
+                        continue
+                    handles.append(plt.Line2D(
+                        [], [], color=color, linestyle=linestyle, lw=1.5,
+                        label=f'{population} ({int(mask.sum())} pulses, '
+                              f'{np.sum(event_truth["energy_smeared_eV"][mask]):.3g}'
+                              ' eV)'
+                    ))
         for ch_key in colors:
             n_hits = sum(len(v[ch_key][0]) for v in truth_hits.values()
                          if ch_key in v)

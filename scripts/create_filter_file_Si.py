@@ -1,3 +1,11 @@
+"""
+Synthetic one-channel (Si) filter file: template, PSD, dP/dI.
+
+Produces inputs/herald_filter.hdf5 for use with herm_trace_generation.py
+and continuous_trace_generation.py (with inputs/run_config_Si.yaml).
+Supersedes the filter-file-generation scripts in the example notebooks.
+"""
+
 import numpy as np
 from detprocess import FilterData
 
