@@ -99,6 +99,8 @@ Enabling requires explicitly configuring σ (matching the mode) and `char_time_u
 
 Native LEE writes per-pulse truth to `<save-path>/salting/lee_truth.hdf5` and smearing writes every grouped+smeared pulse to `salting/pulse_truth.hdf5`, one row per pulse and channel. `global_event_idx` is the zero-based viewer event index; `series_num` and `event_in_series` identify the raw series and position within it. `onset_sample` is the sampled pulse onset **before** subtracting the template pretrigger for insertion. Pulse truth adds `energy_smeared_eV` (what the trace contains), `energy_raw_eV` (pre-smear cluster sum), and `n_quanta`. A zero-pulse run still creates a valid empty truth file; disabled stages create no sidecar. Same seed + same inputs reproduce identical truth tables; the smearing RNG is independent of the LEE RNG and the noise generator.
 
+**Dynamic range and clipping.** All injection is linear in floating-point current, bounded only by the single int16 ADC conversion (±5 µA full scale); the optional LEE-salting and background stages re-open the written files and re-quantize (a second/third ADC pass). Samples beyond full scale flatten at the rails, and the run prints a WARNING with the total clipped-sample count. This is digitizer saturation only — the TES response is modeled as perfectly linear, with no TES-level saturation, so keep expected pulse heights (checkable via the energy normalization above) within the physically linear regime.
+
 ## Continuous Spectrum-Sampled Generation (`continuous_trace_generation.py`)
 
 Generates TES traces for **phonon-recoil devices whose signals are fully characterized by an energy spectrum** — 1-channel Si and 2-channel sapphire (Al2O3) — by sampling event energies directly from a physics spectrum. No HeRM file is required. The helium workflow above is unchanged: helium signals need HeRM's quantum microphysics (singlet/triplet/IR/qp arrival structure), which a spectrum sampler cannot replace.
@@ -206,7 +208,7 @@ Base flags mirror the helium script: `--event-length-sec` (10), `--series-length
 
 Per-event truth is written to `<save-path>/salting/event_truth.hdf5`: one row per (population, channel) pulse with `population` (`signal` | `lee_shared` | `lee_single`), `global_event_idx`, `series_num`, `event_in_series`, `onset_sample` (before pretrigger subtraction), `energy_raw_eV`, `energy_smeared_eV`, `event_start_epoch_s`, and uniform-in-cuboid `position_x/y/z_mm` for signal rows (NaN for LEE). Rows are sorted by (channel_idx, onset_sample). Same seeds + same config reproduce identical truth and traces (noise additionally needs `--noise-seed`; the wall-clock epoch/series fields differ between runs by construction, as in the helium pipeline).
 
-There is no dead-time model: pulses overlap and superpose intentionally before the single ADC conversion. Coincident shared pulses and signal pile-up add linearly and clip silently at the ADC rails; the run prints a warning with the total clipped-sample count, and truth rows identify the overlaps.
+There is no dead-time model: pulses overlap and superpose intentionally before the single ADC conversion. Coincident shared pulses and signal pile-up add linearly and clip silently at the ADC rails; the run prints a warning with the total clipped-sample count, and truth rows identify the overlaps. As in the helium pipeline, this is digitizer saturation only (±5 µA int16 full scale) — the TES response is modeled as perfectly linear.
 
 ## Event Viewer (`scripts/event_viewer.ipynb`)
 

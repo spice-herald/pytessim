@@ -31,7 +31,7 @@ smearing:
   #     athermal phonon collection in the silicon substrate
   # mode 'absolute': E_smeared = E_sum + N(0, sigma_eV), clamped >= 0
   #   - models a fixed eV baseline resolution
-  enabled: false
+  enabled: true
   mode: relative        # 'relative' or 'absolute'
   sigma_frac: 0.02      # used when mode: relative
   sigma_eV: 0.200        # used when mode: absolute

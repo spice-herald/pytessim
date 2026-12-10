@@ -644,6 +644,12 @@ def main():
         )
     total_herm_pulses = 0
 
+    # Samples at the int16 rails after any traces_to_adc conversion (the
+    # native pass below, and the edit-mode LEE/background round-trips).
+    # ADC saturation only — the sensor response itself is modeled as
+    # perfectly linear.
+    total_adc_clips = 0
+
     try:
         for event_idx in tqdm(range(n_events)):
             # Start a new series if needed
@@ -726,6 +732,8 @@ def main():
 
             # Convert to ADC and write once, after all floating-point injection
             data = traces_to_adc(traces)
+            total_adc_clips += int(
+                np.count_nonzero((data == 32767) | (data == -32768)))
             # event_time is the epoch at the start of the trace; consecutive
             # events (across dumps and series) increment by the event length,
             # exactly like real continuous data. detprocess requires it.
@@ -872,6 +880,8 @@ def main():
                 channel_list, old_traces,
                 metadata['series_num'], metadata['event_num'])
             new_traces = traces_to_adc(new_traces)
+            total_adc_clips += int(
+                np.count_nonzero((new_traces == 32767) | (new_traces == -32768)))
             file_editor.set_this_event(new_traces, detector_chans=channel_list)
         file_editor.close()
         print('INFO: Finished LEE injection.')
@@ -901,10 +911,19 @@ def main():
                 channel_list, old_traces,
                 metadata['series_num'], metadata['event_num'])
             new_traces = traces_to_adc(new_traces)
+            total_adc_clips += int(
+                np.count_nonzero((new_traces == 32767) | (new_traces == -32768)))
             file_editor.set_this_event(new_traces, detector_chans=channel_list)
         file_editor.close()
         print('INFO: Finished background injection.')
 
+    if total_adc_clips > 0:
+        print(
+            f'WARNING: {total_adc_clips} ADC samples clipped at the int16 '
+            f'bounds (all injection is linear in current; samples beyond '
+            f'the ±5 µA digitizer full scale flatten at the rails); '
+            f'consider reducing rates/energies'
+        )
     print(f'Done. Output written to: {save_path}')
 
 
