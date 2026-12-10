@@ -55,6 +55,22 @@ events/kg/day; when ``rate_hz`` is null the event rate is derived as
 and the derived expected event count is printed. For 'mono', 'flat',
 'power_law', and 'exponential' an explicit ``rate_hz`` is required.
 
+Deterministic signal timing (one pulse per trace)
+-------------------------------------------------
+Passing ``--signal-n-events N`` (or YAML ``signal.n_events``) switches the
+signal from Poisson sampling to a deterministic pulse train: exactly N
+traces are generated (``run_seconds = N * event_length_sec``, so ``--time``
+is NOT passed) and every trace contains exactly ONE signal pulse at the
+same onset sample, set by ``signal.onset_fraction`` (fraction of the trace,
+default 0.5 = mid-trace; must leave the pretrigger baseline intact). In
+this mode ``rate_hz``/``exposure_kg_day`` are ignored (a NOTE is printed
+when set) and
+``--max-events`` is rejected (the count is exact). Energies are still
+sampled from the configured spectrum, smearing/positions/noise are
+unchanged, and the LEE populations remain Poisson-sampled at their
+configured rates — so LEE pulses sometimes overlap the signal pulse and
+sometimes do not.
+
 CLI / YAML precedence
 ---------------------
 An explicitly passed CLI value always overrides the YAML value; anything
@@ -74,7 +90,10 @@ signal stream also draws event positions, the shared-LEE stream draws all
 channel energy vectors, each single-LEE stream draws its channel. Smearing
 has its own seed. Draw order per event is fixed: noise, then populations
 in the order signal -> lee_shared (channel 00 energies, then channel 01)
--> singles by channel index, with smearing draws in the same order. The
+-> singles by channel index, with smearing draws in the same order. In
+fixed-timing mode (``signal.n_events``) the signal onsets are
+deterministic and consume no RNG draws; the signal stream then only draws
+energies (and positions). The
 same seeds + config reproduce identical truth and traces. Noise is drawn
 from ``pytessim``'s Noise_Factory, which uses NumPy's global RNG;
 ``--noise-seed`` seeds that global RNG (other libraries could consume
@@ -96,6 +115,14 @@ Example
         --processing-setup inputs/run_config_Al2O3.yaml \\
         --save-path ./outputs --time 600 \\
         --signal-spectrum-type mono --signal-energy-ev 100 --signal-rate-hz 0.1
+
+Fixed timing (100k single-pulse traces, 10 ms each, LEE still stochastic):
+
+    python scripts/continuous_trace_generation.py \\
+        --filter-file inputs/al2o3_filter.hdf5 \\
+        --processing-setup inputs/run_config_Al2O3.yaml \\
+        --save-path ./outputs \\
+        --signal-n-events 100000 --event-length-sec 0.01
 
 See ``inputs/run_config_Al2O3.yaml`` (2-channel Al2O3) and
 ``inputs/run_config_Si.yaml`` (1-channel Si) for the fully annotated
@@ -119,7 +146,7 @@ from pytessim.utils import gen_metadata, time_to_string, string_to_time, load_ya
 from pytessim.core.tracegen import (
     SMEARING_MODES, ChannelSmearer, EventTruthWriter,
     _validate_finite_number, add_scaled_pulse, load_scaled_templates,
-    resolve_channel_smearing, resolve_smearing_settings,
+    resolve_channel_smearing, resolve_fixed_onset, resolve_smearing_settings,
     sample_bounded_power_law, sample_device_positions, sample_event_times,
     traces_to_adc,
 )
@@ -130,7 +157,8 @@ CHANNEL_NAME_RE = re.compile(r'^channel_\d\d$')
 
 # YAML keys accepted by each population section.
 SIGNAL_YAML_FIELDS = {'enabled', 'spectrum', 'rate_hz', 'exposure_kg_day',
-                      'collection_efficiency', 'seed'}
+                      'collection_efficiency', 'seed', 'n_events',
+                      'onset_fraction'}
 POPULATION_YAML_FIELDS = {'rate_hz', 'spectrum', 'exposure_kg_day', 'seed'}
 DEVICE_YAML_FIELDS = {'geometry', 'size_x_mm', 'size_y_mm', 'size_z_mm'}
 
@@ -255,7 +283,10 @@ def resolve_signal_settings(args, yaml_config, n_channels, run_seconds):
     Returns None when the signal is disabled, else a dict with keys
     'label', 'population', 'channels', 'rate_hz', 'seed', 'rng', 'sampler',
     'collection_efficiency', 'total_rate_kg_day', 'exposure_kg_day',
-    'spectrum_spec'.
+    'spectrum_spec', plus the timing keys 'timing' ('poisson' | 'fixed'),
+    'n_events', and 'onset_fraction'. In fixed timing (n_events set) the
+    trace count is exact -- one pulse per trace at a shared onset -- and
+    'rate_hz' is None.
     """
     section = yaml_config.get('signal') or {}
     if not isinstance(section, dict):
@@ -293,7 +324,47 @@ def resolve_signal_settings(args, yaml_config, n_channels, run_seconds):
                   if args.signal_collection_efficiency is not None
                   else section.get('collection_efficiency'))
 
-    cli_given = _cli_flags_given(args, 'signal', ['enable_signal'])
+    # Fixed timing: exact event count, one pulse per trace at a shared
+    # onset (mutually exclusive with a rate; --time/--max-events conflicts
+    # are rejected in main, before run_seconds is known).
+    n_events = (args.signal_n_events if args.signal_n_events is not None
+                else section.get('n_events'))
+    if n_events is not None:
+        if (not isinstance(n_events, (int, np.integer))
+                or isinstance(n_events, (bool, np.bool_)) or n_events < 1):
+            raise ValueError('signal: n_events must be a positive integer')
+        n_events = int(n_events)
+    onset_fraction = (args.signal_onset_fraction
+                      if args.signal_onset_fraction is not None
+                      else section.get('onset_fraction'))
+    if onset_fraction is not None:
+        onset_fraction = _validate_finite_number(
+            'signal: onset_fraction', onset_fraction
+        )
+        if not 0.0 <= onset_fraction < 1.0:
+            raise ValueError(
+                f'signal: onset_fraction must be in [0, 1), got '
+                f'{onset_fraction!r}'
+            )
+    if n_events is not None and onset_fraction is None:
+        onset_fraction = 0.5  # documented default: mid-trace
+    if n_events is not None and (rate_hz is not None
+                                 or exposure_kg_day is not None):
+        # Dead parameters in fixed mode: the count is exact and nothing is
+        # derived from a rate. Ignored (not an error) so configs that set
+        # exposure_kg_day for the wimp path work unchanged with --signal-
+        # n-events; genuine count-source ambiguity (--time vs n_events)
+        # remains a hard error in main.
+        print(
+            'NOTE: signal rate_hz/exposure_kg_day are ignored in fixed '
+            'timing (signal.n_events set): the event count is exact and '
+            'one pulse is placed per trace'
+        )
+
+    cli_given = _cli_flags_given(
+        args, 'signal',
+        ['enable_signal', 'signal_n_events', 'signal_onset_fraction'],
+    )
     if not enabled:
         if cli_given and cli_enabled is None:
             print(
@@ -301,16 +372,25 @@ def resolve_signal_settings(args, yaml_config, n_channels, run_seconds):
                 'population is not enabled; pass --enable-signal to activate '
                 'it (parameters alone never enable a population)'
             )
+        if n_events is not None:
+            raise ValueError(
+                'signal: n_events was set but the signal population is '
+                'disabled; the fixed trace count requires signal pulses'
+            )
         return None
 
     if not spectrum_spec:
         raise ValueError('signal: a spectrum definition is required')
     sampler, total_rate_kg_day = make_sampler(spectrum_spec, 'signal')
     spectrum_type = spectrum_spec.get('type')
-    rate_hz, rate_derived = _resolve_rate(
-        rate_hz, exposure_kg_day, total_rate_kg_day, spectrum_type,
-        'signal', run_seconds
-    )
+    if n_events is not None:
+        rate_hz = None
+        rate_derived = False
+    else:
+        rate_hz, rate_derived = _resolve_rate(
+            rate_hz, exposure_kg_day, total_rate_kg_day, spectrum_type,
+            'signal', run_seconds
+        )
 
     if collection is None:
         collection = [1.0 / n_channels] * n_channels
@@ -334,7 +414,7 @@ def resolve_signal_settings(args, yaml_config, n_channels, run_seconds):
         'label': 'signal',
         'population': 'signal',
         'channels': list(range(n_channels)),
-        'rate_hz': float(rate_hz),
+        'rate_hz': float(rate_hz) if rate_hz is not None else None,
         'seed': seed,
         'rng': np.random.default_rng(seed),
         'sampler': sampler,
@@ -343,6 +423,9 @@ def resolve_signal_settings(args, yaml_config, n_channels, run_seconds):
         'exposure_kg_day': exposure_kg_day,
         'spectrum_spec': spectrum_spec,
         'rate_derived': rate_derived,
+        'timing': 'fixed' if n_events is not None else 'poisson',
+        'n_events': n_events,
+        'onset_fraction': onset_fraction if n_events is not None else None,
     }
 
 
@@ -681,8 +764,13 @@ def build_parser():
                         dest='save_path', type=str, required=True,
                         help='Output directory for pytesdaq HDF5 files')
     parser.add_argument('--time', '--total-time', '--total_time',
-                        dest='time', type=float, required=True,
-                        help='Total simulated run time in seconds')
+                        dest='time', type=float, default=None,
+                        help='Total simulated run time in seconds. Exactly '
+                             'one of --time or --signal-n-events must be '
+                             'given: --time sets the trace count with '
+                             'Poisson-sampled signal times, '
+                             '--signal-n-events sets it directly with one '
+                             'fixed-onset signal pulse per trace')
     parser.add_argument('--event-length-sec', '--event_length_sec',
                         dest='event_length_sec', type=float, default=10,
                         help='Trace length in seconds (default: 10)')
@@ -820,19 +908,37 @@ def build_parser():
                 help='Fraction of the true event energy collected by each '
                      'channel; one entry per channel summing to 1 '
                      '(default: equal split, e.g. 0.5 0.5)')
+            parser.add_argument(
+                '--signal-n-events', '--signal_n_events',
+                dest='signal_n_events', type=int, default=None,
+                help='Fixed signal timing: generate exactly N traces, each '
+                     'containing ONE signal pulse at the same onset sample '
+                     '(--signal-onset-fraction); run length becomes '
+                     'N x --event-length-sec, so --time is not passed. '
+                     'Mutually exclusive with --time, with '
+                     '--signal-rate-hz/--signal-exposure-kg-day, and with '
+                     '--max-events')
+            parser.add_argument(
+                '--signal-onset-fraction', '--signal_onset_fraction',
+                dest='signal_onset_fraction', type=float, default=None,
+                help='Fixed-timing pulse onset as a fraction of the trace, '
+                     'in [0, 1) (default: 0.5 = mid-trace; overrides YAML '
+                     'signal.onset_fraction)')
 
     return parser
 
 
 def _population_summary(pop):
     summary = {
-        'rate_hz': pop['rate_hz'],
+        'rate_hz': pop.get('rate_hz'),
         'seed': pop['seed'],
         'spectrum': pop['spectrum_spec'],
         'exposure_kg_day': pop['exposure_kg_day'],
     }
-    if pop.get('total_rate_kg_day') is not None:
-        summary['total_rate_kg_day'] = pop['total_rate_kg_day']
+    for key in ('timing', 'n_events', 'onset_fraction',
+                'total_rate_kg_day'):
+        if pop.get(key) is not None:
+            summary[key] = pop[key]
     if pop.get('collection_efficiency') is not None:
         summary['collection_efficiency'] = pop['collection_efficiency']
     return summary
@@ -865,16 +971,53 @@ def main():
         )
     channel_indices = list(range(n_channels))
 
+    # --- Signal timing mode (resolved before run_seconds) ---
+    # Fixed timing (signal.n_events) sets the trace count directly: exactly
+    # one signal pulse per trace at a shared onset. It is mutually
+    # exclusive with --time and --max-events; full signal validation
+    # happens in resolve_signal_settings below.
+    yaml_signal = yaml_config.get('signal') or {}
+    if not isinstance(yaml_signal, dict):
+        raise ValueError("The processing YAML 'signal' section must be a mapping")
+    signal_n_events = (args.signal_n_events if args.signal_n_events is not None
+                       else yaml_signal.get('n_events'))
+    if signal_n_events is not None:
+        if (not isinstance(signal_n_events, (int, np.integer))
+                or isinstance(signal_n_events, (bool, np.bool_))
+                or signal_n_events < 1):
+            raise ValueError('signal: n_events must be a positive integer')
+        signal_n_events = int(signal_n_events)
+    if args.time is None and signal_n_events is None:
+        raise ValueError(
+            'either --time or --signal-n-events (YAML signal.n_events) '
+            'must be given'
+        )
+    if args.time is not None and signal_n_events is not None:
+        raise ValueError(
+            '--time and --signal-n-events (YAML signal.n_events) are '
+            'mutually exclusive: --time sets the trace count with '
+            'Poisson-sampled signal times, --signal-n-events sets it '
+            'directly with one fixed-onset signal pulse per trace'
+        )
+    if args.max_events is not None and signal_n_events is not None:
+        raise ValueError(
+            '--max-events cannot be combined with --signal-n-events: the '
+            'fixed-timing event count is exact'
+        )
+
     # --- Derived parameters ---
     n_samples = int(args.fs * args.event_length_sec)
-    n_events = int(round(args.time / args.event_length_sec))
-    if n_events < 1:
-        raise ValueError(
-            f'--time ({args.time:g} s) must cover at least one event '
-            f'(--event-length-sec {args.event_length_sec:g} s)'
-        )
-    if args.max_events is not None:
-        n_events = min(n_events, args.max_events)
+    if signal_n_events is not None:
+        n_events = signal_n_events
+    else:
+        n_events = int(round(args.time / args.event_length_sec))
+        if n_events < 1:
+            raise ValueError(
+                f'--time ({args.time:g} s) must cover at least one event '
+                f'(--event-length-sec {args.event_length_sec:g} s)'
+            )
+        if args.max_events is not None:
+            n_events = min(n_events, args.max_events)
     events_per_series = args.series_length_sec / args.event_length_sec
     if not np.isclose(events_per_series, round(events_per_series)):
         raise ValueError(
@@ -926,6 +1069,22 @@ def main():
     print(f'  Template length: {scaled_templates.shape[1]} samples')
     print(f'  Pretrigger: {pretrigger_samples} samples '
           f'({pretrigger_samples / args.fs * 1000:.1f} ms)')
+
+    # --- Fixed-timing onset (deterministic, validated against the
+    # --- pretrigger now that it is known)
+    fixed_onset_sample = None
+    if signal_pop is not None and signal_pop['timing'] == 'fixed':
+        fixed_onset_sample = resolve_fixed_onset(
+            signal_pop['onset_fraction'], n_samples, pretrigger_samples
+        )
+        pulse_start = fixed_onset_sample - pretrigger_samples
+        if pulse_start + scaled_templates.shape[1] > n_samples:
+            print(
+                f'  WARNING: fixed signal onset sample {fixed_onset_sample} '
+                f'leaves less room than the '
+                f'{scaled_templates.shape[1]}-sample template; pulse tails '
+                f'are clipped at the trace end'
+            )
 
     # --- Initialize noise ---
     enable_noise = not args.no_noise
@@ -989,6 +1148,12 @@ def main():
             'all channels' if len(pop['channels']) == n_channels
             else ', '.join(channel_names[i] for i in pop['channels'])
         )
+        if pop.get('timing') == 'fixed':
+            print(f'  {pop["label"]}: FIXED timing — exactly '
+                  f'{pop["n_events"]} events (one per trace) at onset '
+                  f'sample {fixed_onset_sample} (fraction '
+                  f'{pop["onset_fraction"]:g}) ({channels_desc})')
+            continue
         expected = pop['rate_hz'] * run_seconds
         print(f'  {pop["label"]}: {pop["rate_hz"]:g} Hz ({channels_desc}) '
               f'-> expected {expected:.2f} events')
@@ -1102,9 +1267,15 @@ def main():
 
             if signal_pop is not None:
                 pop = signal_pop
-                onsets = sample_event_times(
-                    pop['rng'], pop['rate_hz'], n_samples, args.fs
-                )
+                if pop['timing'] == 'fixed':
+                    # Deterministic pulse train: exactly one pulse per
+                    # trace at the shared onset (no RNG draws for times;
+                    # energies/positions/smearing drawn as below).
+                    onsets = np.array([fixed_onset_sample], dtype=np.int64)
+                else:
+                    onsets = sample_event_times(
+                        pop['rng'], pop['rate_hz'], n_samples, args.fs
+                    )
                 if onsets.size > 0:
                     energies = pop['sampler'](pop['rng'], onsets.size)
                     positions = None

@@ -369,6 +369,52 @@ def sample_event_times(rng, rate_hz, n_samples, fs):
     )
 
 
+def resolve_fixed_onset(onset_fraction, n_samples, pretrigger_samples):
+    """
+    Resolve a deterministic per-trace pulse onset sample.
+
+    Used by the fixed-timing signal mode of
+    scripts/continuous_trace_generation.py: one pulse per trace, always at
+    the same sample. The onset is ``round(onset_fraction * n_samples)`` and
+    must leave at least ``pretrigger_samples`` baseline samples before the
+    pulse start (the template begins ``pretrigger_samples`` before the
+    onset), so a fraction that would clip the pulse front raises
+    ValueError.
+
+    Parameters
+    ----------
+    onset_fraction : float
+        Pulse position as a fraction of the trace, in [0, 1).
+    n_samples : int
+        Trace length in samples (positive).
+    pretrigger_samples : int
+        Baseline samples preceding the pulse onset (nonnegative).
+
+    Returns
+    -------
+    onset_sample : int
+    """
+    if (not isinstance(n_samples, (int, np.integer))
+            or isinstance(n_samples, bool) or n_samples <= 0):
+        raise ValueError('n_samples must be a positive integer')
+    if (not isinstance(pretrigger_samples, (int, np.integer))
+            or isinstance(pretrigger_samples, bool) or pretrigger_samples < 0):
+        raise ValueError('pretrigger_samples must be a nonnegative integer')
+    fraction = _validate_finite_number('onset_fraction', onset_fraction)
+    if fraction < 0.0 or fraction >= 1.0:
+        raise ValueError(
+            f'onset_fraction must be in [0, 1), got {onset_fraction!r}'
+        )
+    onset = int(round(fraction * int(n_samples)))
+    if onset < int(pretrigger_samples):
+        raise ValueError(
+            f'onset_fraction {fraction:g} places the pulse onset at sample '
+            f'{onset}, inside the {pretrigger_samples}-sample pretrigger '
+            f'(the pulse front would be clipped); increase onset_fraction'
+        )
+    return onset
+
+
 def sample_device_positions(rng, count, size_xyz_mm):
     """
     Uniform random positions in a cuboid device, centered at the origin.
@@ -942,6 +988,7 @@ __all__ = [
     'inject_lee_events',
     'load_scaled_templates',
     'resolve_channel_smearing',
+    'resolve_fixed_onset',
     'resolve_smearing_settings',
     'sample_bounded_power_law',
     'sample_device_positions',

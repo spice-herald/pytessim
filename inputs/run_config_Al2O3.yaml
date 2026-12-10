@@ -35,6 +35,23 @@ signal:
                                      # (the derived expected count is printed)
   exposure_kg_day: 0.01              # physics exposure [kg*day], used only when
                                      # rate_hz is null (wimp|custom)
+  # Deterministic alternative to a rate: FIXED signal timing. When
+  # n_events is set (non-null):
+  #   - exactly n_events traces are generated, each with ONE signal pulse
+  #     at the same onset sample (run_seconds = n_events * event_length_sec,
+  #     so --time is NOT passed on the CLI)
+  #   - rate_hz and exposure_kg_day are IGNORED (a NOTE is printed when
+  #     set, so wimp-path configs work unchanged); --max-events is
+  #     rejected too: the count is exact)
+  #   - onset_fraction (in [0,1), default 0.5 = mid-trace) sets the shared
+  #     onset sample; it must leave the template pretrigger intact
+  #   - energies, smearing, positions, and noise are unchanged, and the
+  #     LEE populations stay Poisson-sampled at their rates (so LEE
+  #     sometimes overlaps the signal pulse and sometimes does not)
+  # Example: n_events: 100000 with --event-length-sec 0.01 gives 100k
+  # single-pulse traces evenly spaced 10 ms apart.
+  n_events: null                     # e.g. 100000; null => Poisson timing via rate_hz
+  onset_fraction: 0.5                # fixed-mode onset as a fraction of the trace
   collection_efficiency: [0.5, 0.5]  # fraction of the true event energy
                                      # collected by each channel; must sum to 1;
                                      # 1-ch device: [1.0]

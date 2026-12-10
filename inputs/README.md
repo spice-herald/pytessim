@@ -53,6 +53,8 @@ duration, so pulses may overlap and clip at trace edges.
 | `spectrum` | mapping | one of the six types below |
 | `rate_hz` | float / null | events/s. Required for `mono`/`flat`/`power_law`/`exponential`; if `null` with `wimp`/`custom`, derived from the exposure (below) |
 | `exposure_kg_day` | float | physics exposure [kg·day]; used only when `rate_hz` is null |
+| `n_events` | int / null | **Fixed timing**: exactly N traces, each with ONE signal pulse at the same onset sample (`run_seconds = N × event_length_sec`, so omit `--time`; `rate_hz`/`exposure_kg_day` are ignored with a NOTE; `--max-events` rejected). `null` => Poisson timing via `rate_hz` |
+| `onset_fraction` | float | fixed-timing pulse onset as a fraction of the trace, in [0, 1) (default 0.5 = mid-trace; must leave the template pretrigger intact) |
 | `collection_efficiency` | list of float | one fraction per channel, each in [0, 1], summing to 1: `[1.0]` (1-channel) or `[0.5, 0.5]` (2-channel). Channel energy = fraction × true energy |
 | `seed` | int | seeds signal times, energies, and positions |
 
@@ -95,8 +97,9 @@ consumed). A 1-channel device must omit `shared`.
 
 - **Rate derivation** (`wimp`/`custom` with `rate_hz: null`):
   `rate_hz = total_rate[events/kg/day] × exposure_kg_day / run_seconds`, where
-  `run_seconds` is the `--time` value. The derived expected count is printed at
-  startup. The analytic types require an explicit `rate_hz`.
+  `run_seconds` is the `--time` value (or `n_events × event_length_sec` in
+  fixed-timing mode, where rates are unused). The derived expected count is
+  printed at startup. The analytic types require an explicit `rate_hz`.
 - **`wimp` targets**: `'Si'`, `'Al2O3'` (abundance-weighted isotope sums), or a
   single isotope (e.g. `'Si-28'`, `'Al-27'`, `'O-16'`). Rates are in
   events/kg/day/eV (native port of HeRM's `WIMP_Generation.py`). A window with

@@ -70,6 +70,13 @@ signal:
                         # rate_hz = total_rate[events/kg/day] *
                         #           exposure_kg_day / run_seconds
   exposure_kg_day: 0.01
+  # Fixed signal timing (alternative to rate_hz): set n_events to N to
+  # generate exactly N traces, each with ONE signal pulse at the same
+  # onset sample (fraction onset_fraction, default 0.5 = mid-trace).
+  # run_seconds = N * event_length_sec, so omit --time on the CLI;
+  # rate_hz/exposure_kg_day are ignored (NOTE printed). LEE stays Poisson.
+  # n_events: 100000     # null => Poisson timing via rate_hz
+  # onset_fraction: 0.5  # [0, 1); must leave the template pretrigger intact
   collection_efficiency: [1.0]   # fraction of E into each channel (sums to 1)
   seed: 123
 
