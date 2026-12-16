@@ -31,9 +31,12 @@ from detprocess import FilterData
 
 # Sampling and trace parameters (mirroring create_filter_file_Si.py)
 fs = 1.25e6
-trace_length_sec = 0.020       # 20 ms
+trace_length_sec = 0.005       # 5 ms: >= 33 fall-time constants of the
+                               # slowest channel (tfall = 150 us); the tail
+                               # is < 1e-14 of peak at the window end, so
+                               # 10 ms generation traces fit a full pulse
 pretrigger_length_sec = 0.000  # 0 ms
-nsamp = int(fs * trace_length_sec)  # 25000 samples
+nsamp = int(fs * trace_length_sec)  # 6250 samples
 
 tdata = np.arange(nsamp) / fs
 fdata = np.fft.fftfreq(nsamp, 1 / fs)   # two-sided frequency grid
@@ -141,7 +144,7 @@ for chan in channels:
 fd.set_csd(channels, csd, fdata, sample_rate=fs,
            pretrigger_length_msec=pretrigger_length_sec * 1000)
 
-fd.save_hdf5('inputs/al2o3_filter.hdf5')
+fd.save_hdf5('inputs/al2o3_filter.hdf5', overwrite=True)
 
 # Shared-LEE rate + file-type marker as h5py root attributes (scalars
 # cannot be stored through FilterData.save_hdf5).

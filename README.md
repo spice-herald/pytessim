@@ -220,7 +220,7 @@ device:                        # optional; truth positions only
    names are second-resolution — `--fs` 1.25e6, `--no-noise`, `--noise-seed`,
    `--uniform-channel`, `--smear-*`, ...).
 
-4. Inspect with `scripts/event_viewer.ipynb` (`TRACE_PATH` = the
+4. Inspect with `notebooks/event_viewer.ipynb` (`TRACE_PATH` = the
    `continuous_I9_<timestamp>/` dir; per-population truth markers
    auto-discovered from `salting/event_truth.hdf5`).
 
@@ -237,7 +237,7 @@ between runs by construction). No dead-time model: pulses superpose linearly
 before the single int16 conversion and clip at the rails (WARNING printed with
 the count) — digitizer saturation only.
 
-## Event Viewer (`scripts/event_viewer.ipynb`)
+## Event Viewer (`notebooks/event_viewer.ipynb`)
 
 Interactive trace + truth inspection: all-channels grid with event slider,
 single-sensor view with truth table and onset markers, and a HeRALD v1
@@ -260,6 +260,13 @@ pytessim/
     herm_trace_generation.py      # HeRM -> TES traces (helium)
     continuous_trace_generation.py  # spectrum-sampled generation (Si, Al2O3)
     create_filter_file_Si.py / _Al2O3.py  # synthetic filter files
-    event_viewer.ipynb
+    event_viewer_funcs.py         # EventLoader used by the notebooks + tests
+    scans/                        # run_scan.py: parameter sweeps over
+                                  #   energies/masses, filter files, LEE,
+                                  #   resolution (defaults in the CONFIG block
+                                  #   at the top of the file)
+  notebooks/
+    event_viewer.ipynb            # trace + truth inspection
+    check_filterFile.ipynb        # filter-file sanity checks
   inputs/                 # run configs, synthetic filter files, README.md
 ```

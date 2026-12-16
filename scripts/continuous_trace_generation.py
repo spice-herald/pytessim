@@ -1185,6 +1185,17 @@ def main():
     }
 
     writer = H5Writer()
+    # H5Writer hard-codes an internal per-dump cap of 1000 events
+    # (write_event re-opens the file once the counter reaches it). That
+    # internal re-open uses prefix=None (write_event is called without one):
+    # the file loses the 'cont_' name prefix and attrs['prefix'] = None
+    # crashes under h5py ("Object dtype dtype('O') has no native HDF5
+    # equivalent"). With the 10 s default event length the script's own 1 GB
+    # filesize check always fired first (~10 events/GB), masking this; with
+    # short events pytesdaq's cap fires first. Raise the cap above any
+    # within-series file count so every dump goes through the script's own
+    # check, which re-opens with prefix='cont' and the absolute-path attr.
+    writer._nb_events_per_dump_max = n_events_per_series
     event_truth_writer = EventTruthWriter(
         save_path, channel_names, args.fs, n_samples,
         n_events_per_series, pretrigger_samples,
