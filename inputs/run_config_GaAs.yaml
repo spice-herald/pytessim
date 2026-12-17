@@ -1,0 +1,141 @@
+# Run configuration for scripts/gaas_ppd_trace_generation.py: a scintillating
+# 2-channel GaAs substrate with 1-2 coincident photon detectors (PPDs, Ge)
+# above and/or below it. Filter files: scripts/create_filter_file_GaAs_PPD.py.
+# Pass with: --processing-setup inputs/run_config_GaAs.yaml
+# All values are examples, not built-in physics defaults.
+#
+# Output channel order (one pytesdaq file): GaAs channels, then the top PPD's,
+# then the bottom PPD's, renumbered channel_00..channel_NN (mapping in the
+# truth-file attr 'channel_map_json'). Physics is set only here (no per-
+# population CLI flags). Unknown keys are rejected.
+#
+# Event model
+#   signal   one true energy E per event at a uniform position in the GaAs.
+#            Light: N_emit ~ Poisson(light_yield * E); each photon escapes
+#            with P = extraction_efficiency (else reabsorbed in GaAs); an
+#            escaped photon hits a PPD with P = Omega(position)/4pi and is
+#            absorbed with P = absorption_efficiency; photon energies come
+#            from photon_spectrum.
+#            GaAs phonon energy = E - escaped light, split by
+#            signal.collection_efficiency. PPD energy = absorbed light,
+#            split by the PPD's collection_efficiency. All pulses of one
+#            event share the same onset.
+#   LEE      per device, independent of the signal and of other devices;
+#            LEE does NOT scintillate (no light in the PPDs).
+#            shared: one Poisson stream, coincident in both channels of that
+#                    device (same onset, independent energy draw per channel).
+#            singles: one Poisson stream per channel, that channel only.
+#            rate_hz: 0.0 disables a population cleanly (no RNG draws).
+#
+# Spectrum menu (signal and every LEE population)
+#   power_law    energy_min_ev, energy_max_ev, power_law_index  dN/dE ~ E^-a
+#   mono         energy_ev                                      delta
+#   flat         energy_min_ev, energy_max_ev                   uniform
+#   exponential  energy_min_ev, energy_max_ev, scale_ev         ~exp(-E/scale)
+#   custom       file: two columns energy [eV], rate [/kg/day/eV]
+#   wimp         target ('Si'|'Al2O3'|isotope), mass_gev, sigma_cm2,
+#                energy_min_ev, energy_max_ev
+#
+# Reproducibility: each population, the scintillation, and smearing have
+# independent seeds; --noise-seed seeds the noise. Per-event draw order:
+# noise (device order), signal (energy, position, light), LEE (GaAs, top,
+# bottom; shared before singles), smearing in pulse-injection order.
+
+detectors:
+  gaas:
+    filter_file: inputs/gaas_filter.hdf5   # 1-2 channels
+    size_x_mm: 10.0                        # GaAs cuboid, centered at origin;
+    size_y_mm: 10.0                        # REQUIRED: event positions drive
+    size_z_mm: 1.0                         # the PPD solid angles
+    lee_populations:                       # channel names are LOCAL to the device
+      shared:                              # 2-channel devices only
+        rate_hz: 0.05                      # [events/s]; if omitted, the filter-
+                                           # file attr shared_lee_rate_hz is used
+        spectrum: {type: power_law, energy_min_ev: 1.0, energy_max_ev: 100.0, power_law_index: 4.0}
+                                           # or per channel:
+                                           #   spectrum: {channels: {channel_00: {...}, channel_01: {...}}}
+        seed: 42                           # times + all channel energy draws
+      singles:
+        channel_00: {rate_hz: 0.05, spectrum: {type: power_law, energy_min_ev: 1.0, energy_max_ev: 100.0, power_law_index: 3.0}, seed: 43}
+        channel_01: {rate_hz: 0.05, spectrum: {type: power_law, energy_min_ev: 1.0, energy_max_ev: 100.0, power_law_index: 3.0}, seed: 44}
+                                           # rate_hz/exposure_kg_day as in signal:
+                                           # (wimp|custom may derive the rate)
+  ppds:                                    # keys: 'top' and/or 'bottom'
+    top:
+      filter_file: inputs/ppd_top_filter.hdf5
+      size_x_mm: 10.0                      # PPD face (rectangle parallel
+      size_y_mm: 10.0                      # to the GaAs faces)
+      gap_mm: 0.5                          # distance from the GaAs top face
+      offset_x_mm: 0.0                     # PPD center offset in x/y (default 0)
+      offset_y_mm: 0.0
+      absorption_efficiency: 0.9           # P(hitting photon is absorbed); default 1
+      collection_efficiency: [0.5, 0.5]    # split of absorbed light energy across
+                                           # this PPD's channels (default: equal)
+      lee_populations:                     # same schema as gaas
+        shared:
+          rate_hz: 0.02
+          spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 4.0}
+          seed: 52
+        singles:
+          channel_00: {rate_hz: 0.02, spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 3.0}, seed: 53}
+          channel_01: {rate_hz: 0.02, spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 3.0}, seed: 54}
+    bottom:
+      filter_file: inputs/ppd_bottom_filter.hdf5
+      size_x_mm: 10.0
+      size_y_mm: 10.0
+      gap_mm: 0.5                          # distance below the GaAs bottom face
+      absorption_efficiency: 0.9
+      collection_efficiency: [0.5, 0.5]
+      lee_populations:
+        shared:
+          rate_hz: 0.02
+          spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 4.0}
+          seed: 62
+        singles:
+          channel_00: {rate_hz: 0.02, spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 3.0}, seed: 63}
+          channel_01: {rate_hz: 0.02, spectrum: {type: power_law, energy_min_ev: 0.5, energy_max_ev: 50.0, power_law_index: 3.0}, seed: 64}
+
+# ---- scintillation: light from each SIGNAL event
+scintillation:
+  light_yield_per_kev: 100.0               # mean emitted photons per keV (Poisson)
+  extraction_efficiency: 0.1               # P(photon escapes the GaAs); default 1
+  photon_spectrum:                         # 'lines' or 'file'
+    type: lines                            # Gaussian bands: energy_ev OR
+    lines:                                 # wavelength_nm, sigma_ev, weight
+      - {wavelength_nm: 930.0,  sigma_ev: 0.02, weight: 1.0}   # n-type GaAs:Si,B
+      - {wavelength_nm: 1070.0, sigma_ev: 0.03, weight: 0.3}
+      - {wavelength_nm: 1335.0, sigma_ev: 0.04, weight: 0.3}
+    # type: file
+    # file: inputs/gaas_emission.txt       # two columns: x, intensity per unit x
+    # units: nm                            # 'eV' | 'nm'
+  seed: 46                                 # scintillation stream
+
+# ---- signal: spectrum-sampled physics events in the GaAs
+signal:
+  enabled: true
+  spectrum: {type: mono, energy_ev: 5900.0}
+  rate_hz: null                            # [events/s]; required for mono|flat|
+                                           # power_law|exponential in Poisson mode.
+                                           # null + wimp|custom => total_rate *
+                                           # exposure_kg_day / run_seconds
+  # exposure_kg_day: 0.01                  # used only when rate_hz is null
+  n_events: 1000                           # fixed timing: exactly N traces, ONE
+                                           # pulse each at onset_fraction (omit
+                                           # --time; rate ignored; LEE stays
+                                           # Poisson). null => Poisson via rate_hz
+                                           # and --time
+  onset_fraction: 0.5                      # [0, 1); must clear every pretrigger
+  collection_efficiency: [0.5, 0.5]        # GaAs phonon energy split (sums to 1)
+  seed: 420                                # times + energies + positions
+
+# ---- smearing: one resolution draw per injected pulse (all populations,
+# ---- GaAs and PPD channels alike)
+smearing:
+  enabled: true
+  mode: relative                           # 'relative': E*(1+N(0,sigma_frac))
+                                           # 'absolute': E+N(0,sigma_eV), >= 0
+  sigma_frac: 0.02
+  char_time_us: 10.0                       # schema compatibility; unused here
+  seed: 45
+  channels: {}                             # overrides by GLOBAL output channel
+                                           # name, e.g. channel_04: {mode: absolute, sigma_eV: 0.5}

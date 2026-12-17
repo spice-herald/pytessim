@@ -855,7 +855,7 @@ EVENT_TRUTH_DTYPES = {
     'position_z_mm': 'f8',
 }
 
-EVENT_POPULATIONS = ('signal', 'lee_shared', 'lee_single')
+EVENT_POPULATIONS = ('signal', 'signal_light', 'lee_shared', 'lee_single')
 
 
 class EventTruthWriter(_TruthTableWriter):

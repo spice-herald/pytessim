@@ -237,6 +237,66 @@ between runs by construction). No dead-time model: pulses superpose linearly
 before the single int16 conversion and clip at the rails (WARNING printed with
 the count) — digitizer saturation only.
 
+## GaAs + PPD Scintillation Generation (`gaas_ppd_trace_generation.py`)
+
+Spectrum-sampled generation for a scintillating GaAs substrate (1–2 phonon
+channels) read out together with 1–2 photon detectors (PPDs, 1–2 channels
+each) above and/or below it. It uses the same `signal:`, `smearing:`, and
+per-device `lee_populations:` schema and resolvers as
+`continuous_trace_generation.py` (shared via `pytessim.core.populations`),
+and adds:
+
+- **Per-device filter files.** `detectors.gaas` and each entry of
+  `detectors.ppds` (`top`, `bottom`) point at their own filter file. Noise is
+  independent between devices and CSD-correlated within a 2-channel device.
+- **Scintillation light** (`scintillation:` section,
+  `pytessim.core.scintillation`). Each signal event of energy E emits
+  Poisson(light yield · E) photons. Each photon escapes the crystal with
+  probability `extraction_efficiency`. It reaches PPD k with the exact solid
+  angle Ω_k(r)/4π from the sampled event position, and is absorbed with
+  `absorption_efficiency`. Photon energies come from the emission spectrum
+  (`lines` or `file`).
+- **Energy bookkeeping.** The GaAs phonon channels get E minus the escaped
+  light, split by `signal.collection_efficiency`. Each PPD gets its absorbed
+  light, split by its own `collection_efficiency`, at the same onset as the
+  signal.
+
+All channels are written into one pytesdaq file in the order GaAs, top PPD,
+bottom PPD. Physics comes from the YAML only. The CLI covers run control
+(`--time` or `--signal-n-events`, `--event-length-sec`, `--fs`,
+`--noise-seed`, `--no-noise`, `--dpdi-poles`, ...).
+
+```bash
+python scripts/create_filter_file_GaAs_PPD.py   # gaas/ppd_top/ppd_bottom_filter.hdf5
+python scripts/gaas_ppd_trace_generation.py \
+    --processing-setup inputs/run_config_GaAs.yaml \
+    --save-path ./outputs --signal-n-events 1000 --event-length-sec 0.01
+```
+
+Truth sidecars:
+
+- `salting/event_truth.hdf5`: one row per pulse, same columns as above. PPD
+  pulses use population `signal_light`.
+- `salting/scintillation_truth.hdf5`: one row per signal event, with
+  `energy_true_eV`, `energy_gaas_phonon_eV`, `n_photons_emitted` and
+  `n_photons_escaped`, `escaped_energy_eV`, position, and per PPD side
+  `omega_<side>_sr`, `n_photons_absorbed_<side>` and `energy_ppd_<side>_eV`.
+
+The full parameter reference is in
+[`inputs/README.md`](inputs/README.md#gaas--ppd-run_config_gaasyaml).
+
+**Scans.** `scripts/scans/run_scan_GaAs.py` crosses light yield, GaAs
+shared-LEE rate, and resolution with mono energies or WIMP masses. Because
+the generator takes physics only from YAML, each run gets its own copy of
+the base YAML (`run_config.yaml` in the run folder) with the scan values
+written in. Defaults are in the CONFIG block at the top of the script, and
+each run uses fixed timing (`--n-events` single-pulse traces).
+
+```bash
+python scripts/scans/run_scan_GaAs.py --light-yields 10 30 100 --energies-ev 5900
+python scripts/scans/run_scan_GaAs.py --spectrum wimp --masses-gev 0.5 1 --dry-run
+```
+
 ## Event Viewer (`notebooks/event_viewer.ipynb`)
 
 Interactive trace + truth inspection: all-channels grid with event slider,
@@ -254,17 +314,24 @@ misaligning).
 pytessim/
   pytessim/core/          # tracegen.py (shared helpers: templates, smearing,
                           #   samplers, truth writers, ADC), spectra.py,
+                          #   populations.py (signal/LEE YAML + CLI resolvers),
+                          #   scintillation.py (GaAs light transport),
+                          #   synthetic_filter.py (filter-file builder),
                           #   noise/Noise_Factory.py, backgrounds/
   pytessim/utils/         # metadata, YAML, time conversion
   scripts/
     herm_trace_generation.py      # HeRM -> TES traces (helium)
     continuous_trace_generation.py  # spectrum-sampled generation (Si, Al2O3)
-    create_filter_file_Si.py / _Al2O3.py  # synthetic filter files
+    gaas_ppd_trace_generation.py    # GaAs + PPD scintillation generation
+    create_filter_file_Si.py / _Al2O3.py / _GaAs_PPD.py  # synthetic filter files
+    file_generation.py            # legacy noise/LEE/background generator (examples/)
     event_viewer_funcs.py         # EventLoader used by the notebooks + tests
-    scans/                        # run_scan.py: parameter sweeps over
-                                  #   energies/masses, filter files, LEE,
-                                  #   resolution (defaults in the CONFIG block
-                                  #   at the top of the file)
+    scans/                        # run_scan_GaAs.py (GaAs+PPD: light yield,
+                                  #   LEE, resolution, energies/masses);
+                                  #   run_scan_Al2O3.py (Al2O3: filter files,
+                                  #   LEE, resolution, energies/masses);
+                                  #   defaults in each CONFIG block;
+                                  #   scan_common.py (shared plumbing)
   notebooks/
     event_viewer.ipynb            # trace + truth inspection
     check_filterFile.ipynb        # filter-file sanity checks
