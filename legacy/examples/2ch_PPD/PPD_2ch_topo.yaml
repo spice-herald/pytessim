@@ -1,6 +1,6 @@
 
-filter_file: /home/wmatava/pytessim_dev/testing_july_2026/1channel_ppd.hdf5
-background_file: /home/wmatava/pytessim_dev/test/Copper_Co57_germanium_reduced.root
+filter_file: CSD_filterfile.hdf5
+background_file: ../data/Copper_Co57_germanium_reduced.root  # relative to the example dir (run from there)
 
 topology:
 

@@ -15,7 +15,7 @@ cd pytessim && pip install -e .          # pure Python
 pip install -e '.[dev]'                  # + pytest
 ```
 
-`cloudpickle` is used only by the `examples/*` filter-file notebooks.
+`cloudpickle` is needed only by the notebooks in `legacy/examples/`.
 
 ### Running tests
 
@@ -30,9 +30,9 @@ Three generators share infrastructure (`pytessim/core/tracegen.py`). The
 helium pipeline needs HeRM's per-quanta microphysics. Simple substrates
 (Si, Al2O3) use the spectrum sampler with no HeRM file, and GaAs + PPD adds
 scintillation light on top of it. Run-config YAMLs are shared; see
-`inputs/README.md` for every key. The older `scripts/file_generation.py`
-workflow (noise + LEE + Geant4 backgrounds for TESSERACT PPD/GaAs modules)
-is kept for the examples in `examples/` (see their `README.txt`).
+`inputs/README.md` for every key. The original `file_generation.py` workflow (noise + LEE + Geant4 backgrounds
+for TESSERACT PPD/GaAs modules) and its examples are in `legacy/` (see
+`legacy/README.md`).
 
 ## Helium Trace Generation (`herm_trace_generation.py`)
 
@@ -339,7 +339,6 @@ pytessim/
     continuous_trace_generation.py  # spectrum-sampled generation (Si, Al2O3)
     gaas_ppd_trace_generation.py    # GaAs + PPD scintillation generation
     create_filter_file_Si.py / _Al2O3.py / _GaAs_PPD.py  # synthetic filter files
-    file_generation.py            # legacy noise/LEE/background generator (examples/)
     event_viewer_funcs.py         # EventLoader used by the notebooks + tests
     scans/                        # run_scan_GaAs.py (GaAs+PPD: light yield,
                                   #   LEE, resolution, energies/masses);
@@ -351,4 +350,6 @@ pytessim/
     event_viewer.ipynb            # trace + truth inspection
     check_filterFile.ipynb        # filter-file sanity checks
   inputs/                 # run configs, synthetic filter files, README.md
+  legacy/                 # original file_generation.py workflow + examples
+  tests/                  # python -m unittest discover -s tests
 ```
