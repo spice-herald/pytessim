@@ -114,7 +114,7 @@ Other commonly used parameters
 ------------------------------
     --event-length-sec S   Duration of one waveform event (default: 10).
     --series-length-sec S  Series duration; an integer multiple of the event
-                           length (default: 600).
+                           length and at least 1 s (default: 600).
     --fs HZ                Sampling frequency (default: 1.25e6).
     --max-events N         Limit the number of HeRM events processed.
     --trigger-offset-msec MS
@@ -169,7 +169,9 @@ from pytessim.core.tracegen import (  # noqa: F401  (re-exported for back-compat
     load_scaled_templates, resolve_channel_smearing, resolve_smearing_settings,
     sample_bounded_power_law, traces_to_adc,
 )
-from pytessim.core.tracegen import ContinuousSeriesWriter, make_run_dir
+from pytessim.core.tracegen import (
+    ContinuousSeriesWriter, make_run_dir, resolve_events_per_series,
+)
 
 
 CHANNEL_KEYS = ['singlet', 'triplet', 'ir', 'qp']
@@ -529,14 +531,9 @@ def main():
     # n_channels derived from HeRM H5 after opening (see below)
     # channel_names set after n_channels is known
 
+    n_events_per_series = resolve_events_per_series(
+        args.series_length_sec, args.event_length_sec)
     save_path, start_time = make_run_dir(args.save_path)
-
-    events_per_series = args.series_length_sec / args.event_length_sec
-    if not np.isclose(events_per_series, round(events_per_series)):
-        raise ValueError(
-            f'Event length ({args.event_length_sec}s) does not evenly divide '
-            f'series length ({args.series_length_sec}s)')
-    n_events_per_series = round(events_per_series)
 
     # --- Open HeRM H5 file ---
     print(f'Opening HeRM file: {args.herm_file}')

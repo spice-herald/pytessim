@@ -1003,6 +1003,32 @@ __all__ = [
 # Continuous-data output (shared by every generator)
 # ---------------------------------------------------------------------------
 
+MIN_SERIES_LENGTH_SEC = 1.0
+
+
+def resolve_events_per_series(series_length_sec, event_length_sec):
+    """Events per series, validating the series length.
+
+    Series are named from their start time at whole-second resolution
+    (``I9_D%Y%m%d_T%H%M%S``), so series shorter than 1 s would share a name
+    and pytesdaq would silently overwrite the earlier series' files while
+    the truth sidecars kept rows for the lost events. Such lengths are
+    rejected, as is a series length the event length does not divide.
+    """
+    if not series_length_sec >= MIN_SERIES_LENGTH_SEC:
+        raise ValueError(
+            f'series length ({series_length_sec:g} s) must be at least '
+            f'{MIN_SERIES_LENGTH_SEC:g} s: series are named by their start '
+            f'time to the second, so shorter series would overwrite each '
+            f'other')
+    ratio = series_length_sec / event_length_sec
+    if not np.isclose(ratio, round(ratio)) or round(ratio) < 1:
+        raise ValueError(
+            f'Event length ({event_length_sec:g} s) does not evenly divide '
+            f'series length ({series_length_sec:g} s)')
+    return int(round(ratio))
+
+
 def make_run_dir(save_root):
     """Create ``<save_root>/continuous_I9_<now>`` and return
     (save_path, start_time). start_time (now + 1 s, at whole-second
@@ -1044,6 +1070,7 @@ class ContinuousSeriesWriter:
                  event_length_sec, series_length_sec, n_events_per_series,
                  filesize_lim_GB):
         self._writer = H5Writer()
+        resolve_events_per_series(series_length_sec, event_length_sec)
         missing = [a for a in self._PRIVATE_API if not hasattr(self._writer, a)]
         if missing:
             raise RuntimeError(

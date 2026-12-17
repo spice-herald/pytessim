@@ -231,7 +231,7 @@ device:                        # optional; truth positions only
    Any YAML value can be overridden on the CLI, e.g. a 100 eV mono line at
    0.1 Hz: `--signal-spectrum-type mono --signal-energy-ev 100
    --signal-rate-hz 0.1`. Base flags mirror the helium script
-   (`--event-length-sec` 10, `--series-length-sec` 600 — keep ≥ 1 s, series
+   (`--event-length-sec` 10, `--series-length-sec` 600 — must be ≥ 1 s (enforced), series
    names are second-resolution — `--fs` 1.25e6, `--no-noise`, `--noise-seed`,
    `--uniform-channel`, `--smear-*`, ...).
 

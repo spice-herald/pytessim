@@ -141,7 +141,7 @@ from pytessim import Noise_Factory
 from pytessim.utils import load_yaml_config
 from pytessim.core.tracegen import (
     ChannelSmearer, ContinuousSeriesWriter, EventTruthWriter, add_scaled_pulse,
-    load_scaled_templates, make_run_dir,
+    load_scaled_templates, make_run_dir, resolve_events_per_series,
     resolve_channel_smearing, resolve_fixed_onset, resolve_smearing_settings,
     sample_device_positions, sample_event_times, traces_to_adc,
 )
@@ -187,7 +187,8 @@ def build_parser():
                         help='Trace length in seconds (default: 10)')
     parser.add_argument('--series-length-sec', '--series_length_sec',
                         dest='series_length_sec', type=float, default=600,
-                        help='Series length in seconds (default: 600)')
+                        help='Series length in seconds; a multiple of the '
+                             'event length and >= 1 s (default: 600)')
     parser.add_argument('--fs',
                         dest='fs', type=float, default=1.25e6,
                         help='Sampling frequency in Hz (default: 1.25e6)')
@@ -336,12 +337,8 @@ def main():
             )
         if args.max_events is not None:
             n_events = min(n_events, args.max_events)
-    events_per_series = args.series_length_sec / args.event_length_sec
-    if not np.isclose(events_per_series, round(events_per_series)):
-        raise ValueError(
-            f'Event length ({args.event_length_sec}s) does not evenly divide '
-            f'series length ({args.series_length_sec}s)')
-    n_events_per_series = round(events_per_series)
+    n_events_per_series = resolve_events_per_series(
+        args.series_length_sec, args.event_length_sec)
     run_seconds = n_events * args.event_length_sec
 
     # --- Population resolution ---

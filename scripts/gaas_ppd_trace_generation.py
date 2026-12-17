@@ -48,7 +48,7 @@ from pytessim.core.scintillation import (
 )
 from pytessim.core.tracegen import (
     ChannelSmearer, ContinuousSeriesWriter, EventTruthWriter,
-    _validate_finite_number, make_run_dir,
+    _validate_finite_number, make_run_dir, resolve_events_per_series,
     add_scaled_pulse, load_scaled_templates, resolve_channel_smearing,
     resolve_fixed_onset, resolve_smearing_settings, sample_device_positions,
     sample_event_times, traces_to_adc,
@@ -74,7 +74,8 @@ def build_parser():
     p.add_argument('--event-length-sec', dest='event_length_sec', type=float,
                    default=10)
     p.add_argument('--series-length-sec', dest='series_length_sec',
-                   type=float, default=600)
+                   type=float, default=600,
+                   help='multiple of --event-length-sec and >= 1 s')
     p.add_argument('--fs', dest='fs', type=float, default=1.25e6)
     p.add_argument('--max-events', dest='max_events', type=int, default=None)
     p.add_argument('--dpdi-poles', dest='dpdi_poles', type=int, default=2)
@@ -185,10 +186,8 @@ def main():
         n_events = max(1, int(round(args.time / args.event_length_sec)))
         if args.max_events is not None:
             n_events = min(n_events, args.max_events)
-    per_series = args.series_length_sec / args.event_length_sec
-    if not np.isclose(per_series, round(per_series)):
-        raise ValueError('event length must evenly divide series length')
-    n_events_per_series = round(per_series)
+    n_events_per_series = resolve_events_per_series(
+        args.series_length_sec, args.event_length_sec)
     run_seconds = n_events * args.event_length_sec
 
     # --- populations (shared resolvers, per device; YAML only) ---
