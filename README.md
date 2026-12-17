@@ -11,13 +11,28 @@ output, writing continuous-acquisition pytesdaq HDF5 compatible with
 Requires the TESSERACT-internal packages [detprocess](https://github.com/spice-herald/detprocess), [pytesdaq](https://github.com/spice-herald/pytesdaq), [pytesio](https://github.com/spice-herald/pytesio), [qetpy](https://github.com/spice-herald/qetpy), plus `numpy`, `scipy`, `pandas`, `pyyaml`, `uproot`, `vaex`, `matplotlib`, `tqdm`, `cloudpickle`.
 
 ```bash
-cd pytessim && pip install -e .   # pure Python
+cd pytessim && pip install -e .          # pure Python
+pip install -e '.[dev]'                  # + pytest
 ```
 
-Two generators share infrastructure (`pytessim/core/tracegen.py`): the helium
-pipeline needs HeRM's per-quanta microphysics; simple substrates (Si, Al2O3)
-are handled by the spectrum sampler with no HeRM file. Run-config YAMLs are
-shared; see `inputs/README.md` for every key.
+`cloudpickle` is used only by the `examples/*` filter-file notebooks.
+
+### Running tests
+
+```bash
+python -m unittest discover -s tests     # or: python -m pytest tests
+```
+
+The tests are self-contained: they write temporary filter files and outputs
+and need neither `inputs/*.hdf5` nor HeRM files. They take about a minute.
+
+Three generators share infrastructure (`pytessim/core/tracegen.py`). The
+helium pipeline needs HeRM's per-quanta microphysics. Simple substrates
+(Si, Al2O3) use the spectrum sampler with no HeRM file, and GaAs + PPD adds
+scintillation light on top of it. Run-config YAMLs are shared; see
+`inputs/README.md` for every key. The older `scripts/file_generation.py`
+workflow (noise + LEE + Geant4 backgrounds for TESSERACT PPD/GaAs modules)
+is kept for the examples in `examples/` (see their `README.txt`).
 
 ## Helium Trace Generation (`herm_trace_generation.py`)
 

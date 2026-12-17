@@ -2,30 +2,32 @@
 Shared trace-generation helpers for pytessim.
 
 This module holds the infrastructure shared by every pytessim trace
-generator:
+generator (templates, smearing, samplers, truth writers, ADC conversion):
 
 * ``scripts/herm_trace_generation.py`` — HeRM per-quanta output -> TES
   traces (helium and any device simulated with HeRM microphysics);
 * ``scripts/continuous_trace_generation.py`` — spectrum-sampled physics
   events (WIMP / mono / flat / exponential / power_law / custom) layered
   with LEE populations, noise, and smearing for phonon-recoil substrates
-  such as Si and Al2O3.
+  such as Si and Al2O3;
+* ``scripts/gaas_ppd_trace_generation.py`` — GaAs + PPD scintillation.
 
-The helpers below were moved verbatim from herm_trace_generation.py (see
-the per-function provenance); herm_trace_generation.py re-imports them so
-existing callers and tests keep working unchanged. New shared machinery
-(``sample_event_times``, ``sample_device_positions``, ``EventTruthWriter``)
-lives at the end of the module.
+herm_trace_generation.py re-exports the helpers it historically defined,
+so existing callers and tests can keep importing them from there.
 """
 
+import datetime
 import json
 import os
 
 import h5py
 import numpy as np
 import qetpy as qp
+from pytesdaq.io import H5Writer
 
-from pytessim.utils import load_yaml_config
+from pytessim.utils import (
+    gen_metadata, load_yaml_config, string_to_time, time_to_string,
+)
 
 
 def _validate_finite_number(name, value, strictly_positive=False):
@@ -995,3 +997,115 @@ __all__ = [
     'sample_event_times',
     'traces_to_adc',
 ]
+
+
+# ---------------------------------------------------------------------------
+# Continuous-data output (shared by every generator)
+# ---------------------------------------------------------------------------
+
+def make_run_dir(save_root):
+    """Create ``<save_root>/continuous_I9_<now>`` and return
+    (save_path, start_time). start_time (now + 1 s, at whole-second
+    resolution) is the epoch origin of the first trace."""
+    stamp = time_to_string(datetime.datetime.now())
+    save_path = save_root.rstrip('/') + '/continuous_I9_' + stamp
+    os.makedirs(save_path, exist_ok=True)
+    start_time = string_to_time(stamp) + datetime.timedelta(seconds=1)
+    return save_path, start_time
+
+
+class ContinuousSeriesWriter:
+    """Write traces as continuous-acquisition pytesdaq data.
+
+    A new series (``I9_<timestamp>``) starts every ``n_events_per_series``
+    events, and a new dump within the series once the current dump holds
+    more than ``filesize_lim_GB`` of trace data. Every file is named
+    ``cont_I9_<series>_F<dump>.hdf5`` and, like real data, stores the
+    absolute ``<save_path>/cont`` path in ``attrs['prefix']``. Each event
+    carries ``event_time``: the epoch at the start of its trace, increasing
+    by the event length across dumps and series (detprocess requires it).
+
+    pytesdaq's H5Writer has no public API for two things done here, so they
+    go through its private members (checked in __init__ so a pytesdaq
+    change fails loudly instead of writing bad files):
+
+    * ``_nb_events_per_dump_max``: H5Writer re-opens a file on its own after
+      1000 events with prefix=None, which drops the 'cont_' file prefix and
+      crashes h5py on attrs['prefix'] = None. The cap is raised to the
+      series length so every dump goes through ``_start_dump`` below.
+    * ``_open_file`` / ``_current_file``: needed to open a dump eagerly and
+      overwrite attrs['prefix'] with the absolute path.
+    """
+
+    PREFIX = 'cont'
+    _PRIVATE_API = ('_nb_events_per_dump_max', '_open_file', '_current_file')
+
+    def __init__(self, save_path, start_time, *, n_channels, fs, comment,
+                 event_length_sec, series_length_sec, n_events_per_series,
+                 filesize_lim_GB):
+        self._writer = H5Writer()
+        missing = [a for a in self._PRIVATE_API if not hasattr(self._writer, a)]
+        if missing:
+            raise RuntimeError(
+                'pytesdaq H5Writer no longer has ' + ', '.join(missing)
+                + '; update ContinuousSeriesWriter in pytessim/core/tracegen.py')
+        self._writer._nb_events_per_dump_max = n_events_per_series
+        self.save_path = save_path
+        self.start_time = start_time
+        self.start_epoch = start_time.timestamp()
+        self._n_channels = n_channels
+        self._fs = fs
+        self._comment = comment
+        self._event_length_sec = event_length_sec
+        self._series_length_sec = series_length_sec
+        self._n_events_per_series = n_events_per_series
+        self._dump_limit_bytes = filesize_lim_GB * 1e9
+        self._dump_bytes = 0
+        self.file_metadata = self._adc_metadata = self._det_metadata = None
+
+    @property
+    def series_num(self):
+        return int(self.file_metadata['series_num'])
+
+    def write_event(self, event_idx, time_offset_sec, data):
+        """Write event ``event_idx`` whose trace starts ``time_offset_sec``
+        after start_time; opens new series/dumps as needed."""
+        if event_idx % self._n_events_per_series == 0:
+            if event_idx > 0:
+                self._writer.close()
+            series_string = time_to_string(
+                self.start_time + datetime.timedelta(seconds=time_offset_sec))
+            self._writer.initialize('I9_' + series_string,
+                                    data_path=self.save_path)
+            (self.file_metadata, self._adc_metadata,
+             self._det_metadata) = gen_metadata(
+                self._n_channels, comment=self._comment, fs=self._fs,
+                sec_per_event=self._event_length_sec,
+                sec_per_series=self._series_length_sec,
+                dataset_start_epoch=self.start_epoch,
+                series_string=series_string,
+                group_name=os.path.basename(self.save_path))
+            self.file_metadata['series_start'] = int(
+                self.start_epoch + time_offset_sec)
+            self._start_dump(time_offset_sec)
+        elif self._dump_bytes > self._dump_limit_bytes:
+            self._writer.close()
+            self.file_metadata['dump_num'] += 1
+            self._start_dump(time_offset_sec)
+        self._writer.write_event(data, dataset_metadata={
+            'event_time': int(self.start_epoch + time_offset_sec)})
+        self._dump_bytes += data.nbytes
+
+    def _start_dump(self, time_offset_sec):
+        self.file_metadata['timestamp'] = int(
+            self.start_epoch + time_offset_sec)
+        self._writer.set_metadata(
+            file_metadata=self.file_metadata, adc_config=self._adc_metadata,
+            detector_config=self._det_metadata)
+        self._writer._open_file(prefix=self.PREFIX)
+        self._writer._current_file.attrs['prefix'] = os.path.join(
+            self.save_path, self.PREFIX)
+        self._dump_bytes = 0
+
+    def close(self):
+        self._writer.close()

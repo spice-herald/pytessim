@@ -2,9 +2,6 @@ import os
 import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-from matplotlib.collections import PatchCollection
-import matplotlib.colors as mcolors
 import h5py
 from pytesdaq.io import H5Reader
 

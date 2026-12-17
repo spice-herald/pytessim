@@ -130,20 +130,18 @@ configuration schema.
 """
 
 import argparse
-import datetime as dt
 import json
-import os
 
 import h5py
 import numpy as np
 from detprocess import FilterData
-from pytesdaq.io import H5Writer
 from tqdm import tqdm
 
 from pytessim import Noise_Factory
-from pytessim.utils import gen_metadata, time_to_string, string_to_time, load_yaml_config
+from pytessim.utils import load_yaml_config
 from pytessim.core.tracegen import (
-    ChannelSmearer, EventTruthWriter, add_scaled_pulse, load_scaled_templates,
+    ChannelSmearer, ContinuousSeriesWriter, EventTruthWriter, add_scaled_pulse,
+    load_scaled_templates, make_run_dir,
     resolve_channel_smearing, resolve_fixed_onset, resolve_smearing_settings,
     sample_device_positions, sample_event_times, traces_to_adc,
 )
@@ -438,11 +436,7 @@ def main():
             print(f'  Initialized noise channel: {channel_names[0]}')
 
     # --- Set up file writing ---
-    date_time_string = time_to_string(dt.datetime.now())
-    save_path = args.save_path.rstrip('/') + '/continuous_I9_' + date_time_string
-    os.makedirs(save_path, exist_ok=True)
-
-    start_time = string_to_time(date_time_string) + dt.timedelta(seconds=1)
+    save_path, start_time = make_run_dir(args.save_path)
     start_epoch = start_time.timestamp()
     time_counter = 0.0
 
@@ -504,18 +498,12 @@ def main():
         },
     }
 
-    writer = H5Writer()
-    # H5Writer hard-codes an internal per-dump cap of 1000 events
-    # (write_event re-opens the file once the counter reaches it). That
-    # internal re-open uses prefix=None (write_event is called without one):
-    # the file loses the 'cont_' name prefix and attrs['prefix'] = None
-    # crashes under h5py ("Object dtype dtype('O') has no native HDF5
-    # equivalent"). With the 10 s default event length the script's own 1 GB
-    # filesize check always fired first (~10 events/GB), masking this; with
-    # short events pytesdaq's cap fires first. Raise the cap above any
-    # within-series file count so every dump goes through the script's own
-    # check, which re-opens with prefix='cont' and the absolute-path attr.
-    writer._nb_events_per_dump_max = n_events_per_series
+    writer = ContinuousSeriesWriter(
+        save_path, start_time, n_channels=n_channels, fs=args.fs,
+        comment=args.comment, event_length_sec=args.event_length_sec,
+        series_length_sec=args.series_length_sec,
+        n_events_per_series=n_events_per_series,
+        filesize_lim_GB=args.filesize_lim_GB)
     event_truth_writer = EventTruthWriter(
         save_path, channel_names, args.fs, n_samples,
         n_events_per_series, pretrigger_samples,
@@ -528,53 +516,6 @@ def main():
 
     try:
         for event_idx in tqdm(range(n_events)):
-            # Start a new series if needed
-            if event_idx % n_events_per_series == 0:
-                if event_idx > 0:
-                    writer._close_file()
-
-                series_string = time_to_string(
-                    start_time + dt.timedelta(seconds=time_counter)
-                )
-                writer.initialize(
-                    'I9_' + series_string, data_path=save_path
-                )
-                file_metadata, adc_metadata, det_metadata = gen_metadata(
-                    n_channels, comment=args.comment, fs=args.fs,
-                    sec_per_event=args.event_length_sec,
-                    sec_per_series=args.series_length_sec,
-                    dataset_start_epoch=start_epoch,
-                    series_string=series_string,
-                    group_name=os.path.basename(save_path)
-                )
-                file_metadata['timestamp'] = int(start_epoch + time_counter)
-                file_metadata['series_start'] = int(start_epoch + time_counter)
-                writer.set_metadata(
-                    file_metadata=file_metadata, adc_config=adc_metadata,
-                    detector_config=det_metadata
-                )
-                writer._open_file(prefix='cont')
-                # Match real data, which stores the absolute path to the
-                # series' data files (H5Writer writes only the prefix string).
-                writer._current_file.attrs['prefix'] = os.path.join(
-                    save_path, 'cont'
-                )
-
-            # Check filesize limit
-            current_filename = writer._current_file_name
-            if os.path.getsize(current_filename) / 1e9 > args.filesize_lim_GB:
-                writer._close_file()
-                file_metadata['timestamp'] = int(start_epoch + time_counter)
-                file_metadata['dump_num'] += 1
-                writer.set_metadata(
-                    file_metadata=file_metadata, adc_config=adc_metadata,
-                    detector_config=det_metadata
-                )
-                writer._open_file(prefix='cont')
-                writer._current_file.attrs['prefix'] = os.path.join(
-                    save_path, 'cont'
-                )
-
             # Build trace: noise first (fixed draw-order contract)
             if enable_noise:
                 if noise_mode == 'csd':
@@ -714,17 +655,10 @@ def main():
             total_adc_clips += int(
                 np.count_nonzero((data == 32767) | (data == -32768))
             )
-            # event_time is the epoch at the start of the trace; consecutive
-            # events (across dumps and series) increment by the event length,
-            # exactly like real continuous data. detprocess requires it.
-            writer.write_event(
-                data, dataset_metadata={
-                    'event_time': int(start_epoch + time_counter)
-                }
-            )
+            writer.write_event(event_idx, time_counter, data)
             total_pulses += event_truth_writer.append(
                 global_event_idx=event_idx,
-                series_num=int(file_metadata['series_num']),
+                series_num=writer.series_num,
                 event_in_series=event_idx % n_events_per_series,
                 event_start_epoch_s=start_epoch + time_counter,
                 rows=rows,
@@ -733,8 +667,7 @@ def main():
     finally:
         event_truth_writer.close()
 
-    # Close final file
-    writer._close_file()
+    writer.close()
 
     if total_adc_clips > 0:
         print(

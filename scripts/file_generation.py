@@ -1,18 +1,16 @@
 import numpy as np
 import argparse
 from detprocess import YamlConfig, Salting, RawData
-from pytessim.utils import YamlTopConfig, string_to_time, time_to_string, gen_metadata
+from pytessim.utils import string_to_time, time_to_string, gen_metadata
 import datetime as dt
 from pytessim import Background_Manager
-import datetime as dt
-from qetpy.utils import convert_channel_name_to_list,convert_channel_list_to_name
+from qetpy.utils import convert_channel_name_to_list
 from detprocess.utils import create_series_name
 from pytesdaq.io import H5Writer, H5Reader
 from pytessim import Noise_Factory
 import gc
 import os
 import vaex as vx
-import sys
 
 
 if __name__ == '__main__':

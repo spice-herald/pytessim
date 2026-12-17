@@ -31,14 +31,11 @@ Example:
 """
 
 import argparse
-import datetime as dt
 import json
-import os
 
 import h5py
 import numpy as np
 from detprocess import FilterData
-from pytesdaq.io import H5Writer
 from tqdm import tqdm
 
 from pytessim import Noise_Factory
@@ -50,14 +47,13 @@ from pytessim.core.scintillation import (
     PPD_SIDES, ScintillationModel, ScintillationTruthWriter,
 )
 from pytessim.core.tracegen import (
-    ChannelSmearer, EventTruthWriter, _validate_finite_number,
+    ChannelSmearer, ContinuousSeriesWriter, EventTruthWriter,
+    _validate_finite_number, make_run_dir,
     add_scaled_pulse, load_scaled_templates, resolve_channel_smearing,
     resolve_fixed_onset, resolve_smearing_settings, sample_device_positions,
     sample_event_times, traces_to_adc,
 )
-from pytessim.utils import (
-    gen_metadata, load_yaml_config, string_to_time, time_to_string,
-)
+from pytessim.utils import load_yaml_config
 
 TOP_KEYS = {'detectors', 'scintillation', 'signal', 'smearing'}
 GAAS_FIELDS = {'filter_file', 'size_x_mm', 'size_y_mm', 'size_z_mm',
@@ -261,11 +257,7 @@ def main():
                                           n_samples, max(pretrig))
 
     # --- output ---
-    stamp = time_to_string(dt.datetime.now())
-    save_path = args.save_path.rstrip('/') + '/continuous_I9_' + stamp
-    os.makedirs(save_path, exist_ok=True)
-    start_time = string_to_time(stamp) + dt.timedelta(seconds=1)
-    start_epoch = start_time.timestamp()
+    save_path, start_time = make_run_dir(args.save_path)
     time_counter = 0.0
 
     summary = {
@@ -290,8 +282,12 @@ def main():
               f'extraction {scint.extraction_efficiency:g}, '
               f'<E_gamma> = {scint.spectrum.mean_energy_ev:.3f} eV')
 
-    writer = H5Writer()
-    writer._nb_events_per_dump_max = n_events_per_series
+    writer = ContinuousSeriesWriter(
+        save_path, start_time, n_channels=n_channels, fs=args.fs,
+        comment=args.comment, event_length_sec=args.event_length_sec,
+        series_length_sec=args.series_length_sec,
+        n_events_per_series=n_events_per_series,
+        filesize_lim_GB=args.filesize_lim_GB)
     event_truth = EventTruthWriter(
         save_path, channel_names, args.fs, n_samples, n_events_per_series,
         pretrig[0], config_json=config_json,
@@ -321,32 +317,6 @@ def main():
 
     try:
         for event_idx in tqdm(range(n_events)):
-            if event_idx % n_events_per_series == 0 or (
-                    os.path.getsize(writer._current_file_name) / 1e9
-                    > args.filesize_lim_GB):
-                new_series = event_idx % n_events_per_series == 0
-                if event_idx > 0:
-                    writer._close_file()
-                if new_series:
-                    series_string = time_to_string(
-                        start_time + dt.timedelta(seconds=time_counter))
-                    writer.initialize('I9_' + series_string, data_path=save_path)
-                    file_md, adc_md, det_md = gen_metadata(
-                        n_channels, comment=args.comment, fs=args.fs,
-                        sec_per_event=args.event_length_sec,
-                        sec_per_series=args.series_length_sec,
-                        dataset_start_epoch=start_epoch,
-                        series_string=series_string,
-                        group_name=os.path.basename(save_path))
-                    file_md['series_start'] = int(start_epoch + time_counter)
-                else:
-                    file_md['dump_num'] += 1
-                file_md['timestamp'] = int(start_epoch + time_counter)
-                writer.set_metadata(file_metadata=file_md, adc_config=adc_md,
-                                    detector_config=det_md)
-                writer._open_file(prefix='cont')
-                writer._current_file.attrs['prefix'] = os.path.join(save_path, 'cont')
-
             # noise: device order, then channel order
             traces = np.zeros((n_channels, n_samples))
             if not args.no_noise:
@@ -398,19 +368,19 @@ def main():
 
             data = traces_to_adc(traces)
             total_clips += int(np.count_nonzero((data == 32767) | (data == -32768)))
-            writer.write_event(data, dataset_metadata={
-                'event_time': int(start_epoch + time_counter)})
+            writer.write_event(event_idx, time_counter, data)
             total_pulses += event_truth.append(
                 global_event_idx=event_idx,
-                series_num=int(file_md['series_num']),
+                series_num=writer.series_num,
                 event_in_series=event_idx % n_events_per_series,
-                event_start_epoch_s=start_epoch + time_counter, rows=rows)
+                event_start_epoch_s=writer.start_epoch + time_counter,
+                rows=rows)
             time_counter += args.event_length_sec
     finally:
         event_truth.close()
         if scint_truth is not None:
             scint_truth.close()
-    writer._close_file()
+    writer.close()
 
     if total_clips:
         print(f'WARNING: {total_clips} ADC samples clipped')

@@ -148,23 +148,20 @@ and sensor is an integer index 0..n_sensors-1.
 """
 
 import argparse
-import datetime as dt
 import gc
 import os
-import sys
 
 import h5py
 import numpy as np
 import vaex as vx
 from detprocess import FilterData, YamlConfig, Salting, RawData
 from detprocess.utils import create_series_name
-from pytesdaq.io import H5Writer, H5Reader
-from pytesio import convert_length_msec_to_samples
+from pytesdaq.io import H5Reader
 from qetpy.utils import convert_channel_name_to_list
 from tqdm import tqdm
 
 from pytessim import Noise_Factory, Background_Manager
-from pytessim.utils import gen_metadata, time_to_string, string_to_time, load_yaml_config
+from pytessim.utils import load_yaml_config
 from pytessim.core.tracegen import (  # noqa: F401  (re-exported for back-compat)
     SMEARING_MODES, LEE_TRUTH_DTYPES, PULSE_TRUTH_DTYPES, ChannelSmearer,
     LEETruthWriter, PulseTruthWriter, _TruthTableWriter, _validate_finite_number,
@@ -172,6 +169,7 @@ from pytessim.core.tracegen import (  # noqa: F401  (re-exported for back-compat
     load_scaled_templates, resolve_channel_smearing, resolve_smearing_settings,
     sample_bounded_power_law, traces_to_adc,
 )
+from pytessim.core.tracegen import ContinuousSeriesWriter, make_run_dir
 
 
 CHANNEL_KEYS = ['singlet', 'triplet', 'ir', 'qp']
@@ -531,9 +529,7 @@ def main():
     # n_channels derived from HeRM H5 after opening (see below)
     # channel_names set after n_channels is known
 
-    date_time_string = time_to_string(dt.datetime.now())
-    save_path = args.save_path.rstrip('/') + '/continuous_I9_' + date_time_string
-    os.makedirs(save_path, exist_ok=True)
+    save_path, start_time = make_run_dir(args.save_path)
 
     events_per_series = args.series_length_sec / args.event_length_sec
     if not np.isclose(events_per_series, round(events_per_series)):
@@ -613,7 +609,6 @@ def main():
             print(f'  Initialized {n_channels} independent noise channels')
 
     # --- Set up file writing ---
-    start_time = string_to_time(date_time_string) + dt.timedelta(seconds=1)
     start_epoch = start_time.timestamp()
     time_counter = 0.0
     event_idx = 0
@@ -624,7 +619,12 @@ def main():
           f'({args.trigger_offset_msec} ms)')
     print(f'  Noise: {"enabled" if enable_noise else "disabled"}')
 
-    writer = H5Writer()
+    writer = ContinuousSeriesWriter(
+        save_path, start_time, n_channels=n_channels, fs=args.fs,
+        comment=args.comment, event_length_sec=args.event_length_sec,
+        series_length_sec=args.series_length_sec,
+        n_events_per_series=n_events_per_series,
+        filesize_lim_GB=args.filesize_lim_GB)
 
     lee_truth_writer = None
     if lee_settings['native_enabled']:
@@ -652,53 +652,6 @@ def main():
 
     try:
         for event_idx in tqdm(range(n_events)):
-            # Start a new series if needed
-            if event_idx % n_events_per_series == 0:
-                if event_idx > 0:
-                    writer._close_file()
-
-                series_string = time_to_string(
-                    start_time + dt.timedelta(seconds=time_counter)
-                )
-                writer.initialize(
-                    'I9_' + series_string, data_path=save_path
-                )
-                file_metadata, adc_metadata, det_metadata = gen_metadata(
-                    n_channels, comment=args.comment, fs=args.fs,
-                    sec_per_event=args.event_length_sec,
-                    sec_per_series=args.series_length_sec,
-                    dataset_start_epoch=start_epoch,
-                    series_string=series_string,
-                    group_name=os.path.basename(save_path)
-                )
-                file_metadata['timestamp'] = int(start_epoch + time_counter)
-                file_metadata['series_start'] = int(start_epoch + time_counter)
-                writer.set_metadata(
-                    file_metadata=file_metadata, adc_config=adc_metadata,
-                    detector_config=det_metadata
-                )
-                writer._open_file(prefix='cont')
-                # Match real data, which stores the absolute path to the
-                # series' data files (H5Writer writes only the prefix string).
-                writer._current_file.attrs['prefix'] = os.path.join(
-                    save_path, 'cont'
-                )
-
-            # Check filesize limit
-            current_filename = writer._current_file_name
-            if os.path.getsize(current_filename) / 1e9 > args.filesize_lim_GB:
-                writer._close_file()
-                file_metadata['timestamp'] = int(start_epoch + time_counter)
-                file_metadata['dump_num'] += 1
-                writer.set_metadata(
-                    file_metadata=file_metadata, adc_config=adc_metadata,
-                    detector_config=det_metadata
-                )
-                writer._open_file(prefix='cont')
-                writer._current_file.attrs['prefix'] = os.path.join(
-                    save_path, 'cont'
-                )
-
             # Build trace
             traces = np.zeros((n_channels, n_samples))
 
@@ -734,18 +687,11 @@ def main():
             data = traces_to_adc(traces)
             total_adc_clips += int(
                 np.count_nonzero((data == 32767) | (data == -32768)))
-            # event_time is the epoch at the start of the trace; consecutive
-            # events (across dumps and series) increment by the event length,
-            # exactly like real continuous data. detprocess requires it.
-            writer.write_event(
-                data, dataset_metadata={
-                    'event_time': int(start_epoch + time_counter)
-                }
-            )
+            writer.write_event(event_idx, time_counter, data)
             if lee_truth_writer is not None:
                 total_lee_pulses += lee_truth_writer.append(
                     global_event_idx=event_idx,
-                    series_num=int(file_metadata['series_num']),
+                    series_num=writer.series_num,
                     event_in_series=event_idx % n_events_per_series,
                     event_start_epoch_s=start_epoch + time_counter,
                     events=lee_events
@@ -753,7 +699,7 @@ def main():
             if pulse_truth_writer is not None:
                 total_herm_pulses += pulse_truth_writer.append(
                     global_event_idx=event_idx,
-                    series_num=int(file_metadata['series_num']),
+                    series_num=writer.series_num,
                     event_in_series=event_idx % n_events_per_series,
                     event_start_epoch_s=start_epoch + time_counter,
                     clusters=pulse_clusters
@@ -765,8 +711,7 @@ def main():
         if pulse_truth_writer is not None:
             pulse_truth_writer.close()
 
-    # Close final file
-    writer._close_file()
+    writer.close()
     herm_h5.close()
 
     if lee_truth_writer is not None:
